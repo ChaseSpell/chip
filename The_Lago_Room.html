@@ -3651,6 +3651,32 @@ window.TD = window.TD || {};
       const brk = info.kind !== 'pat' || firstDrawPick(p.hand) !== 0;
       r = act('raise', what + ' with ' + (info.kind === 'pat' ? d : hstr(p.hand) + ' (' + d + ')') + '. ' + PAT_RAISE + (brk ? ' At the draw I may still break it and draw instead.' : ''), 'value');
     }
+    // Nov 28: a flex-straight one-card draw that drew the call-and-draw-two side of its mix but raised anyway (opening
+    // first in, say) is a raised one-card draw: it draws one at the first draw, as raised one-card draws do
+    if ((r.type === 'raise' || r.type === 'bet') && mem.flexAgg === false && mem.plan && mem.plan.draw === 2 && !mem.plan.opened) {
+      mem.flexAgg = true; mem.plan = { draw: 1 };
+    }
+    // a pat hand raised that the first draw stands pat with (patFirst, described as the pat hand): the raise text speaks
+    // of the pat hand, not of a one-card draw it won't draw
+    if ((r.type === 'raise' || r.type === 'bet') && r.reason && !mem.snowPlan) {
+      const info = TD.predrawInfo(p.hand);
+      if (info.kind === 'one' && info.made && firstDrawPick(p.hand) === 0) {
+        const brk = ' At the draw I may still break it and draw one to ' + mk(info.label.split('-').reverse().join('-')) + '.';
+        let t = r.reason.replace(/,? (and|planning to) draw one\b/g, '');
+        const ones = [/Notes: always raise and reraise with any one-card draw you play, so you don't give away information\./, /Every one-card draw I play before the first draw is raised and reraised, never (just called|flat-called)[^.]*\./, /MMG: from the blinds, 3-bet the one-card draws and pat hands you play rather than flat-calling them\./];
+        let hit = false;
+        for (const re of ones) if (re.test(t)) { t = t.replace(re, hit ? '' : PAT_RAISE + brk); hit = true; }
+        if (!hit) t = t.replace(/\s*$/, ' ' + PAT_RAISE + brk);
+        r = Object.assign({}, r, { reason: t.replace(/\s{2,}/g, ' ').trim() });
+      }
+    }
+    // and a made hand raised as the one-card draw under it (8-7-6-4-2 as 7-6-4-2) draws one at the first draw, as the
+    // raise said, rather than switching to standing pat with no new information (the first draw keeps a plan only
+    // while it is close to the best choice there, and a pat hand in front of me still changes it)
+    if ((r.type === 'raise' || r.type === 'bet') && !mem.plan && !mem.snowPlan) {
+      const info = TD.predrawInfo(p.hand);
+      if (info.kind === 'one' && info.made && firstDrawPick(p.hand) !== 0) mem.plan = { draw: 1, fromMade: true };
+    }
     // flatPre: the last action before the first draw was a call or check with a raise still possible (an opener
     // that calls a 3-bet included: one-card draws and pat hands are reraised there too)
     if (r.type === 'raise' || r.type === 'bet') mem.flatPre = false;
@@ -3680,7 +3706,10 @@ window.TD = window.TD || {};
       else if (mem.flexAgg === false) mem.plan = { draw: info.style === 'flex-straight' ? 2 : 2 };
     }
     const agg = info.style === 'agg' || mem.flexAgg === true;
-    const d = describe(info);
+    // Nov 28 (from his Badugi hand #42: the predraw read should match what the first draw does): a pat hand read as the
+    // one-card draw under it (8-7-6-5-2 over 7-6-5-2) that the first draw stands pat with is described as the pat hand
+    const patFirst = info.kind === 'one' && info.made && firstDrawPick(p.hand) === 0;
+    const d = patFirst ? 'pat ' + mk(TD.maskStr(info.D)) + ' (over a ' + describe(info) + ')' : describe(info);
     mem.trouble = !info.hasDeuce && info.kind !== 'pat' && sc < 70; // SS2 "trouble hands"
     const aggWhy = info.kind === 'pat'
       ? 'Pat ' + mk(info.label) + ': raise and reraise — premium made hand.'
@@ -3731,7 +3760,7 @@ window.TD = window.TD || {};
           return act('fold', 'Folded to SB with ' + d + ' — outside the small blind range (MMG: the cutoff range).' + aNote);
         }
         let why = '';
-        if (info.kind === 'one' && info.made) why = A5 ? mk(' SS2: a pat eight is a weak hand in A-5 — break it and draw to a six.') : ' Notes: a pat 9-5-4-3-2 type hand is broken — opened as a one-card draw.';
+        if (info.kind === 'one' && info.made && !patFirst) why = A5 ? mk(' SS2: a pat eight is a weak hand in A-5 — break it and draw to a six.') : ' Notes: a pat 9-5-4-3-2 type hand is broken — opened as a one-card draw.';
         if (info.kind === 'pat' && !inR && info.patScore < 84) why = A5 ? mk(' SS2: keep and play pat sevens or better; a pat eight is weak.') : ' MMG: ' + (pos === 'LJ' || pos === 'HJ' ? 'from early position open only pat eights or better.' : 'this pat hand is too rough.');
         if (core3) return act('raise', 'First in from ' + pos + ' with ' + d + ' (in the ' + pos + ' opening range).' + core3Txt + aNote, 'steal');
         if (inR) {
@@ -4291,7 +4320,7 @@ window.TD = window.TD || {};
     }
 
     // honour the predraw plan on the first draw (balance: raise-&-draw-1 vs call-&-draw-2)
-    if (k === 0 && mem.plan) {
+    if (k === 0 && mem.plan && !(mem.plan.fromMade && drewThisRound.includes(0))) {
       const planned = mem.plan.mask ? cands.find((c) => c.n === mem.plan.draw && TD.rankMaskOf(c.keep) === mem.plan.mask) : cands.find((c) => c.n === mem.plan.draw);
       if (planned && (mem.plan.opened || planned.val >= cands[0].val * 0.78)) {
         choice = planned;
@@ -6198,6 +6227,28 @@ window.TD = window.TD || {};
     if (i.kind === 'two') return 'a two-card ' + i.label + ' draw';
     return 'a one-card hand';
   }
+  // Nov 28 (his hand #42, SB 7-3-2 vs an HJ open): the predraw read of a three-card hand follows what the first draw
+  // will do with it. The first draw breaks a three-card seven or worse to the two cards under it (Greenstein in the
+  // blinds: A-2-7 up to 3-4-7 usually draw two; elsewhere the rule against one-card draws to a seven or worse), except
+  // a smooth seven in the blinds against a late opener, which keeps the seven and draws one (Greenstein). A hand the
+  // first draw breaks is a two-card draw before it too: it is never 3-bet as a one-card draw, and folds as a two-card draw.
+  function breaksFirst(game, p, i) {
+    if (!i || i.kind !== 'three' || i.broken || !i.breakTo) return false;
+    const pos = game.posName(p.seat);
+    if (i.t === lv('7') && i.s2 <= lv('4') && (pos === 'SB' || pos === 'BB')) {
+      const r = game.actions.find((a) => a.street === 0 && (a.type === 'raise' || a.type === 'bet'));
+      if (r && r.seat !== p.seat && LATE.includes(game.posName(r.seat))) return false;
+    }
+    return true;
+  }
+  // "7-3-2, a two-card 3-2 draw (at the first draw I'll throw the seven and draw two)" style text for such a hand
+  function twoReadText(game, p, i) {
+    const pos = game.posName(p.seat), hi = TD.RANK_WORD[i.t].toLowerCase();
+    const gs = i.t === lv('7') && i.s2 <= lv('4') && (pos === 'SB' || pos === 'BB');
+    if (lvDesc(i.breakTo.keep)[0] >= lv('9')) return 'It plays as a draw to the low cards under it, not a one-card draw: at the first draw I\'ll throw the ' + hi + ' (a one-card draw to a three-card ' + hi + ' has little showdown value with three draws to come).';
+    return 'It plays as a two-card ' + hstr(i.breakTo.keep) + ' draw: at the first draw I\'ll ' + (i.t <= lv('8') ? 'usually ' : '') + 'throw the ' + hi + ' and draw two' +
+      (gs ? ' (Greenstein: in the blinds with A-2-7 up to 3-4-7, usually draw two to give yourself a chance at the best incomplete)' : ' (a one-card draw to a three-card ' + hi + ' has little showdown value with three draws to come)') + '.';
+  }
   const smooth = (i) => (i.kind === 'pat' ? i.t <= lv('8') && i.s2 <= lv('5') : i.kind === 'three' ? i.t <= lv('6') && i.s2 <= lv('4') : false);
 
   /* ---------------- predraw ranges (Mastering Mixed Games; Greenstein) ---------------- */
@@ -6744,7 +6795,10 @@ window.TD = window.TD || {};
   function predrawCore(game, p, opts) {
     const i = infoOf(p.hand);
     const c = predrawCtx(game, p);
-    const pos = c.pos, d = describe(i), mem = p.bot;
+    const pos = c.pos, mem = p.bot;
+    const two1 = breaksFirst(game, p, i); // the first draw will break this three-card hand to a two-card draw
+    // a smooth seven the first draw keeps (blinds vs a late opener) is described as the one-card draw it is
+    const d = describe(i.kind === 'three' && i.breakTo && !two1 ? Object.assign({}, i, { breakTo: null }) : i);
     const fold = (why) => (opts.canCheck ? act('check', 'Check with ' + d + '.') : act('fold', why));
     // nobody has raised yet
     if (c.level <= 1) {
@@ -6816,7 +6870,8 @@ window.TD = window.TD || {};
         mem.keepTriWhy = 'as planned when I 3-bet from the big blind.';
         return act('raise', '3-bet the ' + op + ' raise from the big blind with ' + dd + ', planning to draw one. ' + ONE_RAISE, 'value');
       }
-      if (opts.canRaise && threeBetRange(i, op) && !(multi && i.kind === 'pat' && i.t >= lv('K'))) {
+      if (opts.canRaise && threeBetRange(i, op) && !two1 && !(multi && i.kind === 'pat' && i.t >= lv('K'))) {
+        if (i.broken) { mem.breakPlan = keyOf(i.keep); mem.breakPlanWhy = 'as planned when I 3-bet the ' + op + ' raise to get heads-up and break it.'; }
         return act('raise', '3-bet the ' + op + ' raise with ' + d + (i.kind === 'pat' ? ' — Mastering Mixed Games: pat badugis never cold-call; 3-bet them, all the same way.' : i.broken ? ' — Mastering Mixed Games: a great one-card draw is worth more than the rough badugi, so 3-bet to get it heads-up and break it.' : ' — a strong one-card draw: 3-bet to push equity and get heads-up (Mastering Mixed Games; Notes: 3-bet rather than flat a one-card draw).'), 'value');
       }
       if (pos === 'BB') {
@@ -6826,13 +6881,19 @@ window.TD = window.TD || {};
           mem.drawTwoFirst = true;
           return act('call', 'Defend the big blind against the ' + op + ' raise with ' + describe(Object.assign({}, i, { breakTo: null })) + ', planning to throw the ' + TD.RANK_WORD[i.t].toLowerCase() + ' and draw two at the first draw. From the big blind a one-card draw is raised, never flat-called, so a three-card hand that only calls draws two.');
         }
-        if (bbDefendRange(i, op, multi)) return act('call', 'Defend the big blind against the ' + op + ' raise with ' + d + '. Greenstein: in the blinds, draw one to a seven and sometimes an eight; the weakest are 8-6-5 or a two-card 5-4.');
+        if (bbDefendRange(i, op, multi)) return act('call', 'Defend the big blind against the ' + op + ' raise with ' + d + (i.kind === 'two' ? '. Greenstein: in the blinds, the weakest hands to play are 8-6-5 or a two-card 5-4.' : '. Greenstein: in the blinds, draw one to a seven and sometimes an eight; the weakest are 8-6-5 or a two-card 5-4.'));
         return act('fold', 'Fold ' + d + ' in the big blind to the ' + op + ' raise.');
       }
       if (pos === 'SB') {
-        return act('fold', 'Fold ' + d + ' from the small blind — out of position (notes: playing out of position is very difficult) it is 3-bet or fold.');
+        const OOP = ' (notes: playing out of position is very difficult)';
+        const TWO_SB = ' Two-card draws in the small blind are simply folded facing an open-raise: out of position' + OOP + ' they are too weak to call, and Mastering Mixed Games never 3-bets a two-card draw.';
+        if (two1) return act('fold', 'Fold ' + i.label + ' from the small blind to the ' + op + ' raise. ' + twoReadText(game, p, i) + TWO_SB);
+        if (i.kind === 'two') return act('fold', 'Fold ' + d + ' from the small blind to the ' + op + ' raise.' + TWO_SB);
+        if (i.kind === 'three') return act('fold', 'Fold ' + d + ' from the small blind to the ' + op + ' raise. Out of position' + OOP + ' a one-card draw is 3-bet or folded, never flat-called, and this one is not strong enough to 3-bet.');
+        return act('fold', 'Fold ' + d + ' from the small blind to the ' + op + ' raise — out of position' + OOP + ' it is 3-bet or fold.');
       }
       if (coldCallRange(i, op) && !(multi && i.kind === 'three' && i.t >= lv('7'))) return act('call', 'Cold-call the ' + op + ' raise with ' + d + (isIP(game, p, opponentsOf(game, p).filter((q) => q.seat !== c.opener).concat(game.players[c.opener])) ? ' in position.' : '.'));
+      if (two1) return act('fold', 'Fold ' + i.label + ' to the ' + op + ' raise. ' + twoReadText(game, p, i) + ' Greenstein: it is usually not profitable to call raises with two-card hands outside the blinds.');
       return act('fold', 'Fold ' + d + ' to the ' + op + ' raise' + (i.kind === 'two' ? ' — Greenstein: it is usually not profitable to call raises with two-card hands outside the blinds.' : i.kind === 'three' ? '. Facing a raise, a one-card draw is 3-bet or folded, never cold-called; this one is not strong enough to 3-bet.' : '.'));
     }
     // facing a 3-bet
@@ -7073,7 +7134,12 @@ window.TD = window.TD || {};
     let cands = badugiKeeps(game, p, TD.keepOptions(hand, d, p.discards));
     // a three-card hand that only called (or checked) before the first draw draws two now: every one-card draw it
     // plays is raised and reraised predraw, so the call and the draw agree (Nov 26, his hand #32)
-    if (k === 0 && mem.drawTwoFirst && !mem.snow && !mem.keepTri && !mem.breakFirst && cands.some((x) => x.n >= 2)) cands = cands.filter((x) => x.n !== 1);
+    if (k === 0 && mem.drawTwoFirst && !mem.snow && !mem.keepTri && !mem.breakFirst && cands.some((x) => x.n >= 2)) {
+      cands = cands.filter((x) => x.n !== 1);
+      // Nov 28 (hand #42 review): the call planned two cards to the low cards under the three-card hand, so the first draw
+      // keeps to that plan rather than drawing three
+      if (cands.some((x) => x.n === 2)) cands = cands.filter((x) => x.n === 2 || x.n === 0);
+    }
     // Nov 28 (hand #43): a hand that only called or checked before the first draw doesn't stand pat at it either
     if (k === 0 && mem.flatPre && !mem.snow && cands.some((x) => x.n === 0) && cands.some((x) => x.n !== 0)) cands = cands.filter((x) => x.n !== 0);
     const drewThis = opps.filter((o) => o.draws.length > k).map((o) => o.draws[k]);
@@ -7111,6 +7177,16 @@ window.TD = window.TD || {};
       const bf = cands.find((x) => x.n === 1 && keyOf(x.keep) === mem.breakFirst);
       mem.breakFirst = null;
       if (bf) return { discard: keepIdx(hand, bf.keep), reason: '1st draw: break the ' + hn.short + ' badugi and draw one to ' + hstr(bf.keep) + ', as planned when I called the 3-bet. From the blinds against a raise and a 3-bet, a ' + TD.RANK_WORD[lvDesc(hand)[0]].toLowerCase() + ' badugi is too weak to stand pat; the strong three-card hand underneath is the better hand to play.', tag: '' };
+    }
+    // Nov 28: a rough badugi I 3-bet planning to break it to the strong three-card hand under it: break it, as planned,
+    // unless someone stood pat in front of me (then the rules against a pat hand decide)
+    if (k === 0 && mem.breakPlan) {
+      const bp = cands.find((x) => x.n === 1 && keyOf(x.keep) === mem.breakPlan), why = mem.breakPlanWhy;
+      mem.breakPlan = null; mem.breakPlanWhy = null;
+      if (bp && !drewThis.includes(0)) {
+        mem.drawPlan = null;
+        return { discard: keepIdx(hand, bp.keep), reason: '1st draw: break the ' + hn.short + ' badugi and draw one to ' + hstr(bp.keep) + ', ' + why + ' Mastering Mixed Games: a great one-card draw is worth more than the rough badugi.', tag: '' };
+      }
     }
     // Chase (Nov 24): a three-card seven or eight I 3-bet from the button against a CO open: draw one, as planned
     if (k === 0 && mem.keepTri) {
@@ -7906,7 +7982,7 @@ window.TD = window.TD || {};
   const money = (n) => (n < 0 ? '-$' : '$') + Math.abs(Math.round(n)).toLocaleString();
   const SUIT_KEYS = ['s', 'h', 'd', 'c'];
   // version shown at the bottom of Settings: raise it with every published update (live page and GitHub copy)
-  TD.VERSION = 129;
+  TD.VERSION = 130;
   // storage may be unavailable (sandboxed pages, private browsing, local files): never let it break the game
   const store = {
     get(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } },
