@@ -242,6 +242,7 @@ body.portrait .felt-crest { width: 200px; height: 200px; }
   font-size: var(--fs-bet); font-weight: 700; padding: 6px 16px; border-radius: 12px; background: var(--panel-solid); color: var(--text); border: 2px solid var(--accent); box-shadow: 0 6px 18px rgba(0,0,0,0.35); }
 #pot .pot-tip b { color: var(--accent-hi); }
 #pot.tip .pot-tip { display: block; }
+#pot.tip { z-index: 26; }
 @media (hover: hover) { #pot:hover .pot-tip { display: block; } }
 #pot.empty { opacity: 0; pointer-events: none; }
 
@@ -327,7 +328,12 @@ body.theme-classic .seat .avatar { font-family: var(--serif); font-weight: 400; 
 body.theme-dark #dealer-btn { background: #ffffff; box-shadow: none; }
 
 /* ---------------- chips & bets ---------------- */
-.bet { position: absolute; transform: translate(-50%, -50%); display: flex; align-items: center; gap: 8px; z-index: 6; pointer-events: none; }
+/* v133 (Chase: a bet must show on top when it overlaps cards). The bet box is a zero-size point that centres its
+   chips and amount (no transform, so it makes no layer of its own): every bet's chips sit above cards, the pot and the
+   dealer button, and every bet's amount sits above all chips, so one bet never hides another's amount. */
+.bet { position: absolute; width: 0; height: 0; display: flex; justify-content: center; align-items: center; gap: 8px; pointer-events: none; }
+.bet > .chipstack { position: relative; z-index: 9; flex: none; }
+.bet > .amt { position: relative; z-index: 10; flex: none; }
 .bet .amt { font-size: var(--fs-bet); font-weight: 800; color: var(--label-text); background: var(--label-bg); padding: 2px 12px; border-radius: 999px; font-variant-numeric: tabular-nums; border: 2px solid var(--label-border); white-space: nowrap; }
 .chipstack { position: relative; display: flex; gap: 3px; align-items: flex-end; }
 .chipcol { position: relative; width: var(--chip); }
@@ -8199,7 +8205,7 @@ window.TD = window.TD || {};
   const money = (n) => (n < 0 ? '-$' : '$') + Math.abs(Math.round(n)).toLocaleString();
   const SUIT_KEYS = ['s', 'h', 'd', 'c'];
   // version shown at the bottom of Settings: raise it with every published update (live page and GitHub copy)
-  TD.VERSION = 132;
+  TD.VERSION = 133;
   // storage may be unavailable (sandboxed pages, private browsing, local files): never let it break the game
   const store = {
     get(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } },
@@ -8344,7 +8350,8 @@ window.TD = window.TD || {};
           { cards: { x: 0, y: 182 }, pills: { x: -30, y: 76 }, bubble: { x: -30, y: -22 }, label: { x: 0, y: 258 } },
           l, l
         ],
-        bets: [{ x: 450, y: tBot - 36 }, { x: 375, y: yLo - 22 }, { x: 375, y: yUp + 84 }, { x: 450, y: tTop + 354 }, { x: 525, y: yUp + 84 }, { x: 525, y: yLo - 22 }],
+        // v133: on short screens the top seat's bet moves up so its amount clears the upper side bets
+        bets: [{ x: 450, y: tBot - 36 }, { x: 375, y: yLo - 22 }, { x: 375, y: yUp + 84 }, { x: 450, y: Math.min(tTop + 354, yUp + 36) }, { x: 525, y: yUp + 84 }, { x: 525, y: yLo - 22 }],
         dealer: [{ x: 362, y: tBot - 96 }, { x: 320, y: yLo + 38 }, { x: 316, y: yUp + 14 }, { x: 554, y: tTop + 156 }, { x: 584, y: yUp + 14 }, { x: 580, y: yLo + 38 }],
         pot: { x: 450, y: Math.round(cy + 30) }, stub: { x: 450, y: Math.round(cy) }, muck: { x: 450, y: Math.round(cy) },
         hero: { left: 40, top: H - 610, cw: 156, ch: 218, spacing: 166 },
@@ -8622,6 +8629,8 @@ window.TD = window.TD || {};
       if (this._rt !== undefined && this._rt !== rt && this.mode && document.getElementById('seat-0')) {
         GEO = this.mode === 'portrait' ? portraitGeo(this.H) : landscapeGeo();
         this.relayout();
+        this._rt = rt;
+        this.fit(); // the portrait table height can differ by look (Stars)
       }
       this._rt = rt;
       const meta = document.querySelector('meta[name="theme-color"]');
@@ -8637,7 +8646,8 @@ window.TD = window.TD || {};
       const vw = (vv && vv.width) || window.innerWidth, vh = (vv && vv.height) || window.innerHeight;
       const portrait = vw / vh < 0.85;
       const W = portrait ? 900 : 1600;
-      const H = portrait ? Math.round(Math.min(2100, Math.max(1600, (900 * vh) / vw))) : 900;
+      // v133: Stars needs a slightly taller table on short phone screens so its upper side bets clear the pot amount
+      const H = portrait ? Math.round(Math.min(2100, Math.max(isStars() ? 1740 : 1600, (900 * vh) / vw))) : 900;
       const s = Math.min(vw / W, vh / H);
       const stage = $('#stage');
       stage.style.width = W + 'px'; stage.style.height = H + 'px';
