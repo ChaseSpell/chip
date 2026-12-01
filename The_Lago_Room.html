@@ -4263,6 +4263,41 @@ window.TD = window.TD || {};
   function paidThisStreet(game, p, st) {
     return game.actions.some((a) => a.street === st && a.seat === p.seat && (a.type === 'call' || a.type === 'bet' || a.type === 'raise'));
   }
+  // Dec 1: snows on the last draw, so my pat range holds 1 snow for every X real pat hands (X = the odds a river bet
+  // lays: (pot + big bet) / big bet). My range is sampled as he sees it; the snows are the weakest of my unmade hands
+  // (the worst draws first), as many as the made pat hands call for.
+  const SNOW_CAL = 1;
+  function snowBudget(game, p, hand) {
+    const key = 'sb' + p.seat;
+    let base = EQ_CACHE && EQ_CACHE[key];
+    if (!base) {
+      const all = []; for (let i = 0; i < 52; i++) all.push(i);
+      const mm = buildModel(game, p); mm.human = false;
+      const pool = new Pool(all);
+      let V = 0, n = 0; const J = [];
+      const t0 = performance.now(), budget = game.fastForward ? 25 : 60;
+      for (let it = 0; it < 160; it++) {
+        if (it >= 60 && performance.now() - t0 > budget) break;
+        pool.reset(); const h = sampleOpponent(mm, pool); n++;
+        if (TD.isMadeLow(h) && TD.policyDrawCount(h, 1) === 0) V++;
+        else J.push(TD.strengthNow(h, 1));
+      }
+      const X = (game.pot() + game.stakes.big) / game.stakes.big;
+      base = { V: V / n, J: J.map((x) => x).sort((a, b) => a - b), n, X };
+      if (EQ_CACHE) EQ_CACHE[key] = base;
+    }
+    // against a pat hand (he stood pat on the 2nd draw, or already on this one) fewer of my unmade hands get here, since
+    // they fold to his bets on the way, so the same snow count needs about twice the share of them (sims, Dec 1)
+    const o = opponentsOf(game, p)[0];
+    const vsPat = !!o && (o.draws[1] === 0 || o.draws[2] === 0);
+    const need = (vsPat ? 2 : 1) * SNOW_CAL * base.V / base.X * base.n; // snows needed, in samples
+    const me = TD.strengthNow(hand, 1);
+    let below = 0, eq = 0;
+    for (const x of base.J) { if (x < me - 0.004) below++; else if (x <= me + 0.004) eq++; }
+    const q = clamp((need - below) / Math.max(1, eq), 0, 1);
+    const txt = 'he will get about ' + base.X.toFixed(1) + '-to-1 on a river bet, so my pat range should hold 1 snow for every ' + base.X.toFixed(1) + ' real pat hands. About ' + Math.round(100 * base.V) + '% of my range stands pat with a made hand, so the weakest ' + Math.round(100 * need / base.n) + '% of it (the worst of my unmade hands) snows' + (q <= 0 ? '; this draw is better than those' : q >= 1 ? ', and this hand is among them' : ', and this hand is on the edge (snows ' + Math.round(100 * q) + '% of the time)') + '.';
+    return { q, txt };
+  }
   function decideDraw(game, p) {
     const k = game.drawRound, d = 3 - k;
     const hand = p.hand, mem = p.bot;
@@ -4276,6 +4311,26 @@ window.TD = window.TD || {};
       const cs = candidates(hand, d);
       const best = cs.find((x) => x.n > 0) || cs[0];
       return { discard: keepIdx(hand, best.keep), reason: 'Snow aborted — an opponent is all-in, and an all-in player can\'t be bluffed out of the main pot (' + (best.n ? 'drawing ' + best.n + ' to ' + hstr(best.keep) : 'pat') + ').', tag: 'snow' };
+    }
+    // Dec 1 (snow balance): heads-up on the last draw, the snows are set so my pat range holds 1 snow for every X real
+    // pat hands, X being the odds he will get on a river bet. Every snow bets the river.
+    if (k === 2 && opps.length === 1 && !isCallingStation(game, opps[0])) {
+      const junk = mem.snow || !TD.isMadeLow(hand);
+      if (junk) {
+        const sb = snowBudget(game, p, hand);
+        if (mem.snowLast === undefined) mem.snowLast = R() < sb.q;
+        const head = 'Heads-up, last draw: ' + sb.txt;
+        if (mem.snowLast) {
+          const was = mem.snow; mem.snow = true; mem.snowSince = mem.snowSince || 3;
+          return { discard: [], reason: (was ? 'Stand pat with ' + hstr(hand) + ', continuing the snow. ' : 'Snow: stand pat with ' + hstr(hand) + '. ') + head + ' It bets the river.', tag: 'snow' };
+        }
+        if (mem.snow) {
+          mem.snow = false; mem.snowAborted = true;
+          const cs = candidates(hand, d);
+          const best = cs.find((x) => x.n > 0) || cs[0];
+          return { discard: keepIdx(hand, best.keep), reason: 'Snow given up: ' + head + ' Draw instead (' + (best.n ? 'drawing ' + best.n + ' to ' + hstr(best.keep) : 'pat') + ').', tag: 'snow' };
+        }
+      }
     }
     // SS2: abort the snow as soon as someone else stands pat — except heads-up on the last draw, in
     // position, when he only called my bet/raise after the 2nd draw: his pat hand is capped, and standing
@@ -4481,6 +4536,14 @@ window.TD = window.TD || {};
     const nb = mem.nineBreak; mem.nineBreak = null;
     if (nb && nb.round === k && !mem.play && nb.keep.every((x) => hand.includes(x)))
       return { discard: keepIdx(hand, nb.keep), reason: '3rd draw: break ' + mk(hn.short) + ' and draw 1 to ' + hstr(nb.keep) + ', as planned when I called the closer\'s bet: ' + mk('a pat nine') + ' is too weak to stand pat here, and the smooth draw under it is worth the draw.', tag: '' };
+    // Dec 1 (hand #50): the made hand that bet after the 2nd draw as a pat hand against his draw (patVsLoneDrawer):
+    // if he raised it, break; in position, if he called and now stands pat, break; if he draws, the thresholds below pat
+    if (k === 2 && opps.length === 1 && madeLow && patC && !mem.play && !mem.snow && p.draws[1] >= 1 && opps[0].draws[1] === p.draws[1]) {
+      const line = patPlanLine(game, p, opps[0]);
+      const under = line ? patVsLoneDrawer(hand, ip) : null;
+      if (under && line === 'raised') return { discard: keepIdx(hand, under), reason: '3rd draw: break ' + mk(hn.short) + ' and draw 1 to ' + hstr(under) + ', as planned when I bet it: he raised, so he made a hand, and ' + mk(hn.short) + ' was only good against a draw.', tag: '' };
+      if (under && line === 'called' && ip && drewThisRound[0] === 0) return { discard: keepIdx(hand, under), reason: '3rd draw: he stood pat, so break ' + mk(hn.short) + ' and draw 1 to ' + hstr(under) + ', as planned when I bet it: it was a stand-pat hand against his draw, but against a pat hand it is too weak, and the draw under it can beat what he has.', tag: '' };
+    }
     // last draw: SS2 stand-pat thresholds
     if (k === 2 && madeLow && patC && oneC && !mem.play) {
       const stillDrawing = drewThisRound.filter((n) => n > 0).length;
@@ -4889,6 +4952,10 @@ window.TD = window.TD || {};
     if (r.type !== 'fold' || r.noMdf || r.tag === 'snow' || r.tag === 'play' || c.p.bot.snow) return r;
     const m = mdfSpot(c);
     if (!m) return r;
+    // Dec 1, his words: facing a river bet (not a raise) the bots "dont need to defend at MDF (there are times when the
+    // opponent can profitably bet with any five cards and we are still playing correctly)"; on the river all equity is
+    // realized, so facing a raise the plain MDF share applies
+    if (c.st === 3 && m.kind !== 'raise') return r;
     if (!m.applies) return m.kind === 'none' ? act('fold', r.reason + ' ' + mdfWhyNot(m), r.tag) : r;
     let target = 1 - m.foldMax; // defend at least this share of my range
     let shift = 0;
@@ -4939,6 +5006,12 @@ window.TD = window.TD || {};
     c.cardAhead = c.oppsLast.length > 0 && c.oppsLast.every((n) => n > nextDraw);
     c.cardBehind = c.oppsLast.some((n) => n < nextDraw);
     c.improved = c.myLast >= 1 && nextDraw < c.myLast;
+    // Dec 1 (his A-5 hand #50, 9-5-4-2-A caught on the 2nd draw, both drew one): a made hand I'd stand pat with against a
+    // lone drawer at the last draw is a made hand, not an unimproved draw, even though the draw table (which can't see
+    // his draw) would draw one with it. It bets like a pat hand: pat if he draws, break if he stands pat, and if he
+    // raises, call and break.
+    c.patPlan = (dRem === 1 && c.opp && !c.allInOpp && drawing && nextDraw === 1 && !mem.snow && c.myLast >= 1 && c.oppLast === c.myLast) ? patVsLoneDrawer(hand, ip) : null;
+    if (c.patPlan) c.improved = true;
     c.keepNow = drawing ? TD.policyKeep(hand, dRem) : hand;
     // Chase (Nov 24): with two draws left, never draw one to a nine or worse, so the plan is to draw two
     if (!A5 && drawing && dRem === 2 && c.keepNow.length === 4 && rough98(c.keepNow)) {
@@ -4967,6 +5040,15 @@ window.TD = window.TD || {};
       } else if (tw && c.lvl === 2 && c.canRaise && mem.twoWay3b !== st && R() < 0.75) { // "consider": mostly, mixed with calling
         mem.twoWay3b = st; mem.twoWayPat = true;
         r = act('raise', '3-bet the check-raise with ' + mk(hn.short) + ', a two-way hand (pat, or break to ' + hstr(tw.keep) + '). Notes: rather than calling and patting behind, 3-bet; if he calls and draws I pat behind him, and if he 4-bets I call and break for two chances at the draw.', 'two-way');
+      }
+    }
+    if (!r && c.patPlan && st === 2) {
+      const mine = mk(hn.short), under = hstr(c.patPlan), drew = c.myLast === 1 ? 'one' : c.myLast;
+      if (c.toCall === 0) {
+        r = ip ? act('bet', 'We both drew ' + drew + ', he checked, and I made ' + mine + ': bet. That is a hand I stand pat with in position against his draw, so it is a made hand, not an unimproved draw, and it bets like one. The plan: if he draws, I stand pat; if he stands pat, I break to ' + under + '; if he check-raises, I call and break.', 'pat-plan')
+          : act('bet', 'We both drew ' + drew + ' and I made ' + mine + ': bet. Out of position I stand pat with it against his draw, so it is a made hand, not an unimproved draw, and it leads like a pat hand into a drawer. If he raises, I call and break to ' + under + '.', 'pat-plan');
+      } else if (c.iBet && c.lvl >= 2) {
+        r = act('call', 'I bet ' + mine + ' and he raised: call, and break to ' + under + ' on the last draw. His raise says he made a hand, and ' + mine + ' was only good against a draw, while ' + under + ' draws to beat what he has.', 'pat-plan');
       }
     }
     // Chase (Nov 24): standard play after equal draws (both drew one or both drew two) is to check when
@@ -5052,6 +5134,33 @@ window.TD = window.TD || {};
 
   // Standard play: heads-up, out of position, I called his bet or raise and then we both stood pat —
   // check to the player in position (with the nuts, check intending to check-raise).
+  // The stand-pat thresholds at the last draw against a lone drawer (decideDraw: SS2 in position a ten or better; MMG
+  // out of position every nine or better, a ten over a rough draw). In card levels, so A-5 is one rank lower. Returns the
+  // one-card draw under the hand, or null. The pat jack over a rough draw (A-5 ten) is left out: it stands pat at the
+  // last draw, but betting it after equal draws lost in sims (2-7 J-8-7-6-2 -0.40, A-5 T-8-7-6-5 -0.23 big bets a
+  // deal vs checking, 500 paired deals each; tests/hand50_bet_sim.js), so it checks as before.
+  function patVsLoneDrawer(hand, ip) {
+    if (hand.length !== 5 || !TD.isMadeLow(hand)) return null;
+    const top = Math.max(...hand.map(TD.rankOf));
+    const keep = hand.filter((x) => TD.rankOf(x) !== top);
+    if (keep.length !== 4) return null;
+    const under = Math.max(...keep.map(TD.rankOf));
+    if (ip) return top <= 10 ? keep : null;
+    if (top <= 9) return keep;
+    return top === 10 && !(A5 ? under <= 7 : under === 7) ? keep : null;
+  }
+
+  // after betting that made hand after the 2nd draw (patVsLoneDrawer): 'raised' if he raised my bet and I called,
+  // 'called' if he just called it, else null
+  function patPlanLine(game, p, opp) {
+    const acts = game.actions.filter((a) => a.street === 2 && (a.type === 'bet' || a.type === 'raise' || a.type === 'call'));
+    const i = acts.findIndex((a) => a.seat === p.seat && (a.type === 'bet' || a.type === 'raise'));
+    if (i < 0) return null;
+    const after = acts.slice(i + 1);
+    if (after.some((a) => a.seat === opp.seat && a.type === 'raise')) return after.length && after[after.length - 1].seat === p.seat && after[after.length - 1].type === 'call' ? 'raised' : null;
+    return after.some((a) => a.seat === opp.seat && a.type === 'call') ? 'called' : null;
+  }
+
   function standardCheck(c) {
     if (!c.opp || c.ip || c.toCall > 0 || c.st < 2 || c.myLast !== 0 || c.oppLast !== 0 || c.p.bot.snow) return null;
     const his = calledHimLastStreet(c);
@@ -5197,6 +5306,12 @@ window.TD = window.TD || {};
     }
     const since = c.p.bot.snowSince || 1;
     const someonePat = c.opps.some((o) => o.draws.slice(since).includes(0) || (c.st >= 2 && o.draws[c.st - 1] === 0));
+    // Dec 1: heads-up on the river every snow bets (it is the bluff part of a balanced pat range) and folds to a bet
+    if (c.st === 3 && c.opps.length === 1) {
+      if (c.toCall === 0) return act('bet', 'Snow: bet the river with ' + hstr(c.hand) + '. My pat range holds about 1 snow for every X real pat hands (X = the odds he gets), and every snow bets.', 'snow');
+      c.p.bot.snow = false;
+      return act('fold', 'Snow: he bets into my pat range, and the snow part of it folds to a river bet.', 'snow');
+    }
     if (someonePat) {
       c.p.bot.snow = false;
       return c.toCall === 0 ? act('check', 'Snow abandoned — an opponent stood pat too. SS2: once someone else pats, give up the snow (draw if it isn\'t bet to you).', 'snow')
@@ -5705,7 +5820,17 @@ window.TD = window.TD || {};
         // value bet and gets looked up. The effect is smaller here than in Badugi (the last card can make a 2-7
         // hand worse, so players call more), so the adjustment is modest.
         const lead = lastAgg(game, 2), hasLead = !!lead && lead.seat === p.seat;
-        if (hn.cat === 1 && pairRank >= 4 && R() < bluffFreqVs(game, opp, c.pot, c.unit) * (pairRank >= 9 ? 1 : 0.6) * (hasLead ? 0.8 : 1.3)) return act('bet', lab + ': bluff with ' + mk(hn.long) + ' — no showdown value. Notes/SS2: only bluff when you make a big pair (fours and higher), and only every now and then; it works when he makes a smaller pair.' + (hasLead ? '' : ' Mastering Mixed Games: without the betting lead, a river bet reads as a made hand, so this spot gets a few more bluffs.'), 'bluff');
+        if (!isCallingStation(game, opp) && bluffable(c.hand, hn)) {
+          // Dec 1 (fix 1): 1 bluff per X value bets; the value bets are the jacks or better my draw makes (a jack checks
+          // out of position about a third of the time), the bluffs the pairs of fours or higher (notes/SS2) and worse
+          const X = (c.pot + c.unit) / c.unit;
+          const mix = drawMix(p, (h5, h) => [h.cat === 0 && h.top <= 11 ? (!c.ip && h.top === 11 ? 0.65 : 1) : 0, bluffable(h5, h) ? 1 : 0]);
+          let f = ratioFreq(mix.value, mix.air, X);
+          if (opp.isHuman) f = clamp(f * clamp(1 + (userPosterior(game).riverFold - 0.35) * 3.5, 0.25, 2.5), 0, 1);
+          const why = ' Notes/SS2: bluff only with a big pair (fours and higher), which has no showdown value. ';
+          if (R() < f) return act('bet', lab + ': bluff with ' + mk(hn.long) + '.' + why + ratioTxt(X, 'bet', f, 'missed draws', 'bluff'), 'bluff');
+          return act('check', lab + ': give up with ' + mk(hn.long) + ' this time.' + why + ratioTxt(X, 'bet', f, 'missed draws', 'checks'), 'balance');
+        }
         if (high && top >= 12) return act('check', lab + ': check ' + mk(hn.long) + '. Notes: bluffing with an ace, king or queen is just silly — it has showdown value.');
         return act('check', lab + ': give up with ' + mk(hn.long) + '. Notes: the river is no time to get fancy.');
       }
@@ -5720,16 +5845,10 @@ window.TD = window.TD || {};
         return r;
       }
       if (!A5 && c.ip && c.lvl === 1 && high && top === 8 && sec === 7 && !game.actions.some((a) => a.street === c.st && a.seat === p.seat && a.type !== 'draw')) return act('call', lab + ' and he bet first: call with ' + mk(hn.short) + '. A smooth 8-7 wins more than half the time when he calls a raise, but his sevens 3-bet it, and calling that 3-bet gives the gain back. Folding to the 3-bet would make the raise pay, but MDF doesn\'t allow it: my bluff-raises already take up the share of my raises that may fold.');
-      if (jOrBetter) return act('call', lab + ': call with ' + mk(hn.short) + '. Notes: always call with a jack or better here.');
-      if (qToDeuces) {
-        const shift = userBluffShift(game, opp, 2.5, -0.25, 0.2);
-        if (R() < 0.7 + shift) return act('call', lab + ': call with ' + mk(hn.long) + '. Notes: call most of the time with a queen through a pair of deuces.' + userBluffNote(game, opp, shift), 'mdf');
-        return act('fold', lab + ': fold ' + mk(hn.long) + ' this time (mixed — notes say call "most of the time").' + (shift < 0 ? userBluffNote(game, opp, shift) : ''));
-      }
+      // Dec 1 (fix 2): bluff-raises first, then call only when the price pays (busted draws fold)
       const br = bottomBluffRaise(c, lab);
-      if (br) return br;
-      if (c.potOdds < 0.07) return act('call', 'Huge pot: call as a bluff-catcher.');
-      return act('fold', lab + ': fold ' + mk(hn.long) + '.');
+      if (br && br.type === 'raise') return br;
+      return riverCall(c, lab + ' and he bet.');
     }
     if (oppPat && !mePat) {
       const patEarly = opp.draws[1] === 0;
@@ -5741,15 +5860,17 @@ window.TD = window.TD || {};
           if (strong) return act('raise', 'He stood pat and bets; I drew and made ' + mk(hn.short) + ' — a premium hand, raise. Notes: don\'t raise unless premium (8-6 is the borderline).', 'value');
           if (high && top === 8 && sec === 6 && R() < 0.4) return act('raise', 'Raise with 8-6 vs his pat bet (borderline — mixed). Notes: against aggressive opponents you can raise an 8-6.', 'balance');
         }
-        if (c.E >= c.potOdds) return act('call', 'He stood pat and bet; call with ' + mk(hn.short) + ' — ' + priceTxt(c) + '.');
-        // MMG: a pat player's river bet is a very good 8-6 or better, or a bluff; in a big pot any hand that beats
-        // a bluff is a call — at 12-to-1 or more, calling can't be a big mistake
-        if (c.lvl === 1 && high && c.pot / toCall >= 12) return act('call', 'He stood pat and bet: call with ' + mk(hn.short) + ' as a bluff-catcher — ' + priceTxt(c) + '. MMG: his bet is a strong 8-6 or better or a bluff, and in a pot this big calling can\'t be a large mistake.', 'mdf');
+        // Dec 1 (fix 2): call only when the price pays, given how often his pat bet is a snow
+        const rc = riverCall(c, 'He stood pat and bet.');
+        if (rc.type === 'call') return rc;
+
+
+
         if (c.lvl === 1 && c.canRaise && !c.iBet && patBluffOK(c)) {
           const X = (c.pot + toCall + c.unit) / c.unit, fr = patBluff(p, 'raise', X);
           if (R() < fr) return act('raise', 'He stood pat and bet: bluff-raise with ' + mk(hn.long) + '. ' + patBluffTxt(fr, X, 'raise'), 'bluff');
         }
-        return act('fold', 'He stood pat and bet; ' + mk(hn.long) + ' can\'t beat enough of his pat range.');
+        return rc;
       }
       if (c.ip) {
         // He stood pat and checks: the notes value-bet any eight; MMG says his check is usually a bad 8 or 9 that
@@ -5832,8 +5953,10 @@ window.TD = window.TD || {};
       // Chase (Nov 21): the check-raising range holds a few bluffs, taken from my roughest pat hands
       const iChecked = game.actions.some((a) => a.street === c.st && a.seat === p.seat && a.type === 'check');
       if (!c.ip && iChecked && c.lvl === 1 && c.canRaise && high && top >= 10 && !isCallingStation(game, opp) && R() < 0.12) return act('raise', 'Check-raise bluff with ' + mk(hn.short) + '. Notes: my river check-raising range against a player who drew is polarized, very strong hands and a few bluffs; my roughest pat hands are the bluffs, and a made eight or nine he bet may fold.', 'bluff');
-      if (c.potOdds < 0.2 || c.E >= c.potOdds * 0.8) return act('call', 'He drew and bets into my pat hand — he likely made it, but there are so many bets in the pot. Notes: be pretty certain he won\'t bluff before folding.', 'mdf');
-      return act('fold', 'He drew and bets into my pat ' + mk(hn.long) + '; fold.');
+      // Dec 1 (fix 3): the big pot alone doesn't make the call: call when the price pays, given how often his bet after
+      // drawing is a missed draw bluffing
+      return riverCall(c, 'He drew and bets into my pat hand.');
+
     }
     // both pat
     // Chase's rule (Nov 24, hand #7): after a freeze play (he bet after the 2nd draw, I just called with a pat
@@ -5852,20 +5975,15 @@ window.TD = window.TD || {};
         return act('check', 'Check back ' + mk(hn.short) + ' (mixed, about half the time). ' + why + ', but the rougher ones like this check back about half the time, so he can\'t count on a check-raise working.', 'balance');
       }
     }
+    // Dec 1 (fix 1): both pat and no bet yet: the worst pat hands bluff, 1 for every X value bets
+    if (toCall === 0 && !c.allInOpp && !isCallingStation(game, opp)) { const pb = patPatBluff(c); if (pb) return pb; }
     if (toCall > 0 && c.canRaise && c.lvl === 1 && strong && c.E > 0.6) return act('raise', 'Both pat: raise with ' + mk(hn.short) + ' (strong eight or seven).', 'value');
     // facing one bet in a big pot with a made eight or better. MDF binds only if he led out of position into
     // the stronger range; against a bettor with position and the stronger range the call rests on the price
-    if (toCall > 0 && c.lvl === 1 && eightPlus && c.pot / toCall >= 6) {
-      const m = mdfSpot(c);
-      const binds = m && m.applies;
-      const why = binds ? mdfHead(c, m) + ' A made eight belongs to the part of my range that defends.'
-        : (m && m.kind === 'none' ? 'MDF doesn\'t bind against a bettor with position and the stronger range (' + m.edge.why + '), but the price does: ' : 'The price: ') + priceTxt(c) + '.';
-      // he raised last street and I called; then we both stood pat. The order of the pats depends on position
-      // (Nov 26, hand #36): in position he stood pat first, out of position he stood pat behind me.
-      if (c.opp && c.st === 3 && calledHimLastStreet(c) === 'raise') {
-        return act('call', 'Both pat and he bets: call with ' + mk(hn.short) + '. ' + bothPatRaiserTxt(c) + ' ' + why, binds ? 'mdf' : 'standard');
-      }
-      return act('call', 'Both pat and he bets: call with ' + mk(hn.short) + '. ' + why, binds ? 'mdf' : '');
+    // Dec 1 (fix 3): facing one bet after we both stood pat, call when the price pays, given how often he snows
+    if (toCall > 0 && c.lvl === 1) {
+      const raiser = c.st === 3 && high && calledHimLastStreet(c) === 'raise';
+      return riverCall(c, 'Both pat and he bets.' + (raiser ? ' ' + bothPatRaiserTxt(c) : ''));
     }
     return null;
   }
@@ -5889,6 +6007,99 @@ window.TD = window.TD || {};
     if (b.thrown) parts.push(b.thrown === 1 ? 'a wheel card I threw away' : b.thrown + ' wheel cards I threw away');
     return parts.join(' and ');
   }
+  /* ---------------- the river, range against range (Dec 1, his river audit) ----------------
+     The fixes he picked after the audit of the bots' river play (all three games):
+     1. Bluff by ratio (MoP): 1 bluff per X value bets, X = the odds the caller gets, so he is indifferent to
+        bluff-catching. The old set chance per hand bluffed far too little when few hands bet for value (2-5% of river
+        bets after both drew, against about 15%), so busted calls lost about a big bet each.
+     2. His words: facing a bet (not a raise) on the river, the bots "dont need to defend at MDF (there are times when the
+        opponent can profitably bet with any five cards and we are still playing correctly)". Missed draws fold (bar the
+        bluff-raises), bluff-catchers call when the odds merit it, and the better hands raise for value along with enough
+        bluffs to make him indifferent to bluff-catching the raise. MDF still binds facing a raise.
+     3. A call goes by the price: how often my hand is best, given how often his bet is a bluff (a missed draw or a
+        snow). Bots bluff at the GTO rate; against the user the rate follows the river bluffs he has shown down. */
+  const riverMiss = (h) => h.cat !== 0 || h.top >= 12; // no value bet on the river: queen-high or worse (A-5: a jack), or a pair
+  const bluffable = (h5, h) => h.cat !== 0 && !(h.cat === 1 && pairOf(h5) <= 3); // a pair of fours or higher, or worse
+  const ratioFreq = (value, air, X) => (air > 0.01 ? clamp(value / (X * air), 0, 1) : 0);
+  const ratioTxt = (X, what, f, pool, act) => 'Bluff at GTO frequency so the opponent is indifferent to bluff-catching: at ' + X.toFixed(1) + '-to-1, 1 bluff per ' + X.toFixed(1) +
+    ' value ' + what + 's, so ' + Math.round(100 / (X + 1)) + '% of my ' + what + 's here are bluffs. That takes about ' + Math.max(1, Math.round(f * 100)) + '% of my ' + pool +
+    (act === 'bluff' ? ', and this is one of them.' : ', and this one ' + act + '.');
+  const handTxt = (hn) => mk(hn.cat === 0 ? hn.short : hn.long);
+  // What my last draw could have made from the cards I kept, weighed by weigh(hand, name) = [value weight, bluff weight]
+  function drawMix(p, weigh) {
+    const n = p.draws[p.draws.length - 1] || 1, hand = p.hand, seenR = new Set(), keep = [];
+    for (const cd of hand.slice().sort((x, y) => TD.rankOf(x) - TD.rankOf(y))) { if (keep.length < 5 - n && !seenR.has(TD.rankOf(cd))) { seenR.add(TD.rankOf(cd)); keep.push(cd); } }
+    const seen = new Set(hand), deck = TD.newDeck().filter((x) => !seen.has(x)), need = 5 - keep.length;
+    let value = 0, air = 0, tot = 0;
+    const add = (h5) => { tot++; const w = weigh(h5, TD.handName(h5)); value += w[0]; air += w[1]; };
+    if (need === 1) for (const x of deck) add(keep.concat([x]));
+    else for (let k = 0; k < 500; k++) { for (let i = 0; i < need; i++) { const j = i + Math.floor(R() * (deck.length - i)); const t = deck[i]; deck[i] = deck[j]; deck[j] = t; } add(keep.concat(deck.slice(0, need))); }
+    return { value: value / tot, air: air / tot };
+  }
+  // Sampled river hands: his range from his line so far, and my own range as he sees it (evalHand: lower is better)
+  function riverSamples(c, opp) {
+    const key = 'rs' + opp.seat;
+    if (EQ_CACHE && key in EQ_CACHE) return EQ_CACHE[key];
+    const { game, p } = c;
+    const all = [];
+    for (let i = 0; i < 52; i++) all.push(i);
+    const hm = buildModel(game, opp), hp = new Pool(all.filter((x) => !p.hand.includes(x)));
+    const mm = buildModel(game, p); mm.human = false;
+    const mp = new Pool(all);
+    const his = [], mine = [];
+    const budget = game.fastForward ? 30 : 80, t0 = performance.now();
+    for (let it = 0; it < 160; it++) {
+      if (it >= 60 && performance.now() - t0 > budget) break;
+      hp.reset(); const h = sampleOpponent(hm, hp); his.push({ v: TD.evalHand(h), miss: riverMiss(TD.handName(h)) });
+      mp.reset(); mine.push(TD.evalHand(sampleOpponent(mm, mp)));
+    }
+    const out = { his, mine };
+    if (EQ_CACHE) EQ_CACHE[key] = out;
+    return out;
+  }
+  // How often my hand is best when he bets: b of his bets are bluffs (missed draws or snows), the rest value
+  function riverCallOdds(c, opp, bFix) {
+    const s = riverSamples(c, opp), mine = TD.evalHand(c.hand);
+    let wB = 0, nB = 0, wV = 0, nV = 0;
+    for (const x of s.his) { const w = x.v > mine ? 1 : x.v === mine ? 0.5 : 0; if (x.miss) { wB += w; nB++; } else { wV += w; nV++; } }
+    wB = nB >= 3 ? wB / nB : riverMiss(c.hn) ? 0.5 : 1;
+    wV = nV ? wV / nV : 0;
+    // vs a bot: it bluffs at the GTO rate (= my pot odds) when its range has the air for it; a range with fewer misses than
+    // that (a pat range holds only its snows) can't, so its bluff share is the misses' share of its range
+    const few = !opp.isHuman && bFix == null && nB + nV > 0 && nB / (nB + nV) < c.potOdds;
+    const b = bFix != null ? bFix : opp.isHuman ? clamp(userPosterior(c.game).riverBluff, 0.03, 0.4) : few ? nB / (nB + nV) : c.potOdds;
+    return { b, wB, wV, win: b * wB + (1 - b) * wV, human: opp.isHuman, few };
+  }
+  const pc0 = (x) => (x > 0 && x < 0.01 ? 'under 1' : Math.round(x * 100)) + '%';
+  function callOddsTxt(c, o, oppPat) {
+    const bl = oppPat ? 'his snows' : 'his bluffs';
+    const beats = o.wB >= 0.95 ? 'beats ' + bl : o.wB <= 0.05 ? 'loses even to ' + bl : 'beats about ' + pc0(o.wB) + ' of ' + bl;
+    const vs = o.wV <= 0.01 ? 'none of his value bets' : 'about ' + pc0(o.wV) + ' of his value bets';
+    const bTxt = o.human ? 'he has shown a bluff in about ' + pc0(o.b) + ' of his river bets and raises' : o.few ? 'his range holds few ' + (oppPat ? 'snows' : 'missed hands') + ', so at most about ' + pc0(o.b) + ' of his bets here are ' + (oppPat ? 'snows' : 'bluffs') + ' (GTO would be ' + pc0(c.potOdds) + ')' : 'bluffing at the GTO rate, about ' + pc0(o.b) + ' of his bets here are ' + (oppPat ? 'snows' : 'bluffs');
+    return handTxt(c.hn) + ' ' + beats + ' and ' + vs + '; ' + bTxt + ', so it wins about ' + pc0(o.win) + ' (' + priceTxt(c) + ')';
+  }
+  // Heads-up, facing one river bet: call when the price pays, otherwise fold
+  function riverCall(c, lead) {
+    const oppPat = c.oppLast === 0;
+    const o = riverCallOdds(c, c.opp);
+    const why = callOddsTxt(c, o, oppPat);
+    if (o.win >= c.potOdds + 0.01) return act('call', lead + ' Call: ' + why + '.', 'bluff-catch');
+    const miss = riverMiss(c.hn) && c.myLast > 0;
+    return Object.assign(act('fold', lead + ' Fold: ' + why + ', not enough.' + (miss ? ' A missed draw folds to a river bet. Facing a bet (not a raise), the river needs no MDF defense: a bettor can sometimes profit betting any hand, and folding here is still correct.' : ''), 'discipline'), { noMdf: true });
+  }
+  // Both pat, no bet yet: the worst of my pat hands bluff, 1 for every X value bets
+  function patPatBluff(c) {
+    const s = riverSamples(c, c.opp);
+    const eqOf = (v) => { let w = 0; for (const x of s.his) w += x.v > v ? 1 : x.v === v ? 0.5 : 0; return w / s.his.length; };
+    const me = eqOf(TD.evalHand(c.hand));
+    if (me >= 0.15) return null;
+    let V = 0, A = 0;
+    for (const v of s.mine) { const e = eqOf(v); if (e >= 0.6) V++; else if (e < 0.15) A++; }
+    const X = (c.pot + c.unit) / c.unit, f = ratioFreq(V / s.mine.length, A / s.mine.length, X);
+    const head = 'Both pat' + (c.ip ? ' and he checked' : '') + ': ' + handTxt(c.hn) + ' wins only about ' + pc0(me) + ' checked down, so it is the bottom of my pat range. ';
+    if (R() < f) return act('bet', head + ratioTxt(X, 'bet', f, 'worst pat hands', 'bluff'), 'bluff');
+    return act('check', head + ratioTxt(X, 'bet', f, 'worst pat hands', 'checks'));
+  }
   function bottomBluffRaise(c, lab) {
     const { game, p, hn } = c;
     if (!c.opp || c.toCall <= 0 || c.lvl !== 1 || !c.canRaise || c.iBet || hn.cat === 0 || c.allInOpp) return null;
@@ -5898,9 +6109,12 @@ window.TD = window.TD || {};
     const b = riverBlockers(p, c.hand);
     if (!b.n) return null;
     const P = (c.pot + c.toCall + c.unit) / c.unit;
-    let f = 0.2 * 11 / (P + 1) * (0.6 + 0.25 * Math.min(4, b.n));
+    // Dec 1 (fix 2): 1 bluff-raise per P value raises (P = the odds he gets to call the raise); the value raises are the
+    // hands my draw makes that raise here (any seven or a strong eight; in position in 2-7 an 8-6 too), the bluffs the busts
+    const mix = drawMix(p, (h5, h) => [h.cat === 0 && (h.top <= 7 || (h.top === 8 && (h.second <= 5 || (!A5 && c.ip && h.second === 6)))) ? 1 : 0, bluffable(h5, h) ? 1 : 0]);
+    let f = ratioFreq(mix.value, mix.air, P) * (0.6 + 0.25 * Math.min(4, b.n));
     if (c.opp.isHuman) f *= clamp(1 + (userPosterior(game).riverFold - 0.35) * 3.5, 0.25, 2.5);
-    f = clamp(f * BLUFF_F, 0.04, 0.35);
+    f = clamp(f, 0, 0.6);
     const pctS = Math.round(share * 100);
     const why = 'It is the bottom of my range here (about ' + pctS + '% of the hands I play this way are stronger)' + (c.myLast === 1 && hn.cat === 1 ? ': after drawing one, every card that doesn\'t pair me beats it, so it has no showdown value.' : ', with no showdown value.') + ' It also blocks his good hands with ' + riverBlockTxt(b) + '. The worst hands with the most blockers are the best bluff candidates, and they bluff-raise at a GTO frequency (about ' + Math.round(f * 100) + '% here) so my river raises stay balanced';
     if (R() < f) return act('raise', lab + ': bluff-raise with ' + mk(hn.long) + '. ' + why + '.', 'bluff');
@@ -6001,6 +6215,18 @@ window.TD = window.TD || {};
     const behind = c.game.players.filter((q) => q !== c.p && !q.folded && !q.allIn && q.roundBet < c.game.currentBet).length;
     if (behind > 0) need += 0.02 * Math.min(2, behind);
     const behindTxt = behind > 0 ? '; ' + plural(behind, 'player') + ' still to act behind me could raise, which cuts those odds (ToP, Sklansky)' : '';
+    // Dec 1 (fix 4): multiway on the river a bet is rarely a bluff (a bluff has to get through every player), so a call
+    // goes by how often my hand beats his value bets, with few bluffs counted, and needs a real edge
+    if (c.st === 3 && c.N >= 2 && c.lvl === 1) {
+      const last = lastAgg(c.game, c.st), bettor = last && c.opps.find((o) => o.seat === last.seat);
+      if (bettor) {
+        const o = riverCallOdds(c, bettor, bettor.isHuman ? clamp(userPosterior(c.game).riverBluff * 0.5, 0.01, 0.2) : 0.02);
+        const win = Math.min(o.win, c.E), need2 = c.potOdds + 0.03 + (behind > 0 ? 0.02 * Math.min(2, behind) : 0);
+        const vs = o.wV <= 0.01 ? 'none of his value bets' : 'about ' + pc0(o.wV) + ' of his value bets';
+        const why = 'Multiway river: a bet into several players is rarely a bluff, so ' + handTxt(c.hn) + ' has to beat his value bets; it beats ' + vs + ' and wins about ' + pc0(win) + ' (' + priceTxt(c) + behindTxt + ')';
+        return win >= need2 ? act('call', 'Call. ' + why + '.') : act('fold', 'Fold. ' + why + ', not a real edge.', 'discipline');
+      }
+    }
     if (c.E >= need) return act('call', 'Call with ' + hnTxt + ' — ' + priceTxt(c) + (c.drawing ? ', plus implied odds' : '') + behindTxt + '.');
     return act('fold', 'Fold ' + hnTxt + ' — not enough for the price (' + priceTxt(c) + behindTxt + ').');
   }
@@ -7606,8 +7832,14 @@ window.TD = window.TD || {};
     let r = null;
     // the snow: keep betting; give up to a raise on the river
     if (mem.snow) {
-      if (c.toCall === 0) r = act('bet', 'Bet the snow (' + hstr(hand) + ').', 'snow');
+      const vsDrawers = st === 3 && c.opps.every((o) => o.draws[2] > 0);
+      if (c.toCall === 0 && vsDrawers) {
+        const q = snowGo(c);
+        r = R() < q ? act('bet', 'Bet the snow (' + hstr(hand) + '). ' + snowGoTxt(c, q) + ', and this is one of those times.', 'snow')
+          : act('check', 'Give up the snow (' + hstr(hand) + ') this time. ' + snowGoTxt(c, q) + '; the rest of the time it checks.', 'balance');
+      } else if (c.toCall === 0) r = act('bet', 'Bet the snow (' + hstr(hand) + ').', 'snow');
       else if (st === 3 && c.iBet) r = act('fold', 'Fold — the snow got raised on the river.', 'snow');
+      else if (st === 3) r = act('fold', 'Snow: fold to the river bet. A snow has no showdown value, and facing a bet (not a raise) the river needs no MDF defense.', 'snow');
       else if (c.canRaise && c.lvl === 1 && R() < 0.35 && dRem > 0) r = act('raise', 'Raise, keeping up the snow.', 'snow');
       else r = act(st === 3 && c.E < c.potOdds * 0.5 && R() < 0.5 ? 'fold' : 'call', 'Snow: ' + (st === 3 ? 'pay off or give up on the end' : 'call along, still representing a pat hand') + '.', 'snow');
     }
@@ -7906,6 +8138,13 @@ window.TD = window.TD || {};
     if (c.E >= need) return act('call', 'Call, ' + c.txt + ' — ' + priceTxt(c) + (c.drawing ? ', plus implied odds' : '') + (vsPat && c.drawing ? '. Greenstein: against a pat hand the drawer usually calls until the last draw.' : '.'));
     return act('fold', 'Fold, ' + c.txt + ' — not enough for the price (' + priceTxt(c) + ').');
   }
+  // Dec 1 (fix 6 of his river audit): on the river a snow against a player who drew follows through only as often as
+  // the GTO ratio allows: 1 bluff per X value bets, X = the odds the bet gives him. Measured on the bots' own river play
+  // (Dec 1, 2,200 hands), a line that stood pat on the last draw holds about 3.5 value bets per snow, and the snows bet
+  // every time: 22% of those river bets, twice the GTO share of about 11%, while the drawers folded 84% of the time.
+  const VALUE_PER_SNOW = 3.5;
+  const snowGo = (c) => clamp(VALUE_PER_SNOW / ((c.pot + c.unit) / c.unit), 0, 1);
+  const snowGoTxt = (c, q) => { const X = (c.pot + c.unit) / c.unit; return 'Bluff at GTO frequency so the opponent is indifferent to bluff-catching: at ' + X.toFixed(1) + '-to-1, 1 bluff per ' + X.toFixed(1) + ' value bets. My pat line holds about ' + VALUE_PER_SNOW + ' value hands per snow, so a snow bets the river about ' + Math.round(q * 100) + '% of the time'; };
   // how often a player who stood pat on the last draw and bet the river is snowing (Chase, Nov 22). Standing pat
   // from the first draw is the strongest story: a tight opener does it with a snow maybe 3% of the time. A snow that
   // starts at the second draw (the Mastering Mixed Games way) is more common, more so from a late seat.
@@ -8063,6 +8302,8 @@ window.TD = window.TD || {};
         const X = (c.pot + c.unit) / c.unit, drew = c.opp.draws[2] === 1 ? 'drew one' : 'drew ' + c.opp.draws[2];
         const snow = 'I stood pat with ' + hstr(p.hand) + ' (' + hn.long.toLowerCase() + '), so this is a snow: checked down it loses to almost every hand he can have, his missed draws included, so all its value is in the bet.';
         if (isCallingStation(game, c.opp)) return act('check', (c.ip ? 'Check back. ' : 'Check. ') + snow + ' But a snow works only when he folds, and this player calls too often, so I give up the pot.');
+        const q = snowGo(c);
+        if (R() >= q) return act('check', (c.ip ? 'Check back. ' : 'Check. ') + snow + ' ' + snowGoTxt(c, q) + '; the rest of the time it checks.', 'balance');
         return act('bet', 'He ' + drew + (c.ip ? ' and checked: bet. ' : ' and I act first: bet. ') + snow + ' Badugi players respect a pat hand, and ' + (c.ip ? 'his check after drawing is mostly missed draws, which fold to a bet' : 'his missed draws fold to a bet') + '. The bet risks 1 big bet to win ' + X.toFixed(1) + ', so it needs him to fold only about 1 time in ' + (X + 1).toFixed(1) + '.', 'snow');
       }
       if (c.N === 1 && triBet > 0 && !c.ip && c.opp.draws[2] > 0) return act('check', 'Check the ' + c.txt + ', planning to call a bet as a bluff catcher. Notes: strong three-card hands mix value bets and checks here; after checking they do most of the bluff-catching, since this hand beats every missed draw that bluffs.');
@@ -8147,7 +8388,10 @@ window.TD = window.TD || {};
       if (R() < f) return act('raise', 'Bluff-raise with ' + c.txt + '. ' + gtoTxt(X, 'raise', f, 'bluff'), 'bluff');
     }
     if (!c.made && c.toCall > 0 && c.N === 1 && c.opp && c.opp.draws.length === 3 && c.opp.draws[2] === 0 && !(c.iBet && bluffy >= 0.04)) {
-      const s = snowRate(game, c.opp), beat = triBeatsSnow(c.hand), win = s.rate * beat;
+      // Dec 1: the bots snow at the GTO rate, the same share of their pat bets as my pot odds; against the user the line's
+      // rate, moved by the snows he has shown down
+      const s = c.opp.isHuman ? snowRate(game, c.opp) : { rate: c.potOdds, txt: 'He stood pat and bet; snowing at the GTO rate, about ' + Math.round(c.potOdds * 100) + '% of those bets are snows' };
+      const beat = triBeatsSnow(c.hand), win = s.rate * beat;
       const pct = (x) => (x < 0.01 ? 'under 1' : Math.round(x * 100)) + '%';
       const why = s.txt + '. My ' + hstr(TD.playing(c.hand)) + ' beats ' + (beat >= 0.9 ? 'nearly every snow' : beat >= 0.6 ? 'most snows' : 'only some snows') + ', so it wins about ' + pct(win);
       if (win >= c.potOdds) return act('call', 'Call with the ' + c.txt + ', a bluff catcher against a snow. ' + why + ', enough for the price (' + priceTxt(c) + ').', 'bluff-catch');
@@ -8270,7 +8514,7 @@ window.TD = window.TD || {};
   const money = (n) => (n < 0 ? '-$' : '$') + Math.abs(Math.round(n)).toLocaleString();
   const SUIT_KEYS = ['s', 'h', 'd', 'c'];
   // version shown at the bottom of Settings: raise it with every published update (live page and GitHub copy)
-  TD.VERSION = 139;
+  TD.VERSION = 142;
   // storage may be unavailable (sandboxed pages, private browsing, local files): never let it break the game
   const store = {
     get(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } },
