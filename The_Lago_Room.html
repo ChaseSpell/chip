@@ -4476,6 +4476,11 @@ window.TD = window.TD || {};
         return { discard: [], reason: '2nd draw: stand pat with ' + mk(hn.short) + '. SS2: with no one else pat yet, keep the eight.', tag: '' };
       }
     }
+    // Nov 30 (his words "Pat 9 should check-call and break and draw 1 card"): a pat nine that called the closer's automatic
+    // bet breaks to the one-card draw it called with, heads-up or not
+    const nb = mem.nineBreak; mem.nineBreak = null;
+    if (nb && nb.round === k && !mem.play && nb.keep.every((x) => hand.includes(x)))
+      return { discard: keepIdx(hand, nb.keep), reason: '3rd draw: break ' + mk(hn.short) + ' and draw 1 to ' + hstr(nb.keep) + ', as planned when I called the closer\'s bet: ' + mk('a pat nine') + ' is too weak to stand pat here, and the smooth draw under it is worth the draw.', tag: '' };
     // last draw: SS2 stand-pat thresholds
     if (k === 2 && madeLow && patC && oneC && !mem.play) {
       const stillDrawing = drewThisRound.filter((n) => n > 0).length;
@@ -4881,7 +4886,7 @@ window.TD = window.TD || {};
     return r;
   }
   function mdfFloor(c, r) {
-    if (r.type !== 'fold' || r.tag === 'snow' || r.tag === 'play' || c.p.bot.snow) return r;
+    if (r.type !== 'fold' || r.noMdf || r.tag === 'snow' || r.tag === 'play' || c.p.bot.snow) return r;
     const m = mdfSpot(c);
     if (!m) return r;
     if (!m.applies) return m.kind === 'none' ? act('fold', r.reason + ' ' + mdfWhyNot(m), r.tag) : r;
@@ -4992,8 +4997,19 @@ window.TD = window.TD || {};
     if (st === 1 && c.iBet && c.toCall > 0 && c.drawing && r.type === 'raise' && r.tag !== 'snow' && r.tag !== 'play') {
       r = act('call', 'Call — still drawing (to ' + hstr(c.keepNow) + '). MMG: after betting and getting raised on the first draw, 3-bet only when pat; re-raising a draw is pure spew.', '');
     }
+    // Nov 30, his words: "Unimproved two-card draws should be a check-fold after the 2nd draw": with one draw left, a
+    // two-card draw doesn't bet or raise for value or denial (snows, plays, bluffs and the closer's card-ahead bet aside)
+    if (dRem === 1 && c.drawing && c.nextDraw >= 2 && (r.type === 'bet' || r.type === 'raise') && !['snow', 'play', 'bluff', 'card-ahead'].includes(r.tag)) {
+      r = c.toCall === 0 ? act('check', 'Check, drawing ' + c.nextDraw + ' to ' + hstr(c.keepNow) + '. With one draw left, a two-card draw makes a good hand too rarely to bet or raise: I check, and fold if bet into.', 'standard')
+        : Object.assign(act('fold', 'Fold, drawing ' + c.nextDraw + ' to ' + hstr(c.keepNow) + ' (' + priceTxt(c) + '). With one draw left, a two-card draw makes a good hand too rarely to call, let alone raise.', 'standard'), { noMdf: true });
+    }
     r = mdfFloor(c, r);
     r = noThreeAfterBet(c, r);
+    r = closerDefend(c, r);
+    // the closer's automatic bet (checked to, last to act, drew no more than anyone and fewer than someone): remembered
+    // so a check-raise of it gets defended (closerDefend)
+    if (r.type === 'bet' && c.ip && c.toCall === 0 && c.N >= 2 && c.dRem >= 1 && c.myLast != null && c.myLast <= 2 &&
+      c.oppsLast.every((n) => n >= c.myLast) && c.opps.some((q) => q.draws[st - 1] > c.myLast)) mem.autoBet = st;
     // before the river, say which of the two jobs a bet or raise does (Janda; Chase's robust-equity rule)
     if (dRem > 0 && (r.type === 'bet' || r.type === 'raise') && ['value', 'semi-bluff', 'card-ahead', 'robust', 'denial'].includes(r.tag || 'value')) {
       const b = betEV(c);
@@ -5070,14 +5086,21 @@ window.TD = window.TD || {};
     return more.length ? { closer, k, more } : null;
   }
   const moreTxt = (more, st) => more.map((q) => whoTxt(q) + ' (drew ' + q.draws[st - 1] + ')').join(' and ');
+  // Nov 30 (his A-5 hand #37; 2-7 too, Badugi left as it was, his words): the player in front of that closer checks its whole range, made hands included (it used
+  // to lead made hands as a card ahead). The closer's bet is automatic, so a lead only lets the bigger draw in the
+  // middle call one bet, while a check lets the closer's bet in and a check-raise makes the middle player call two cold.
+  // Sims (tests/hand37_closer_check_sim.js, 1,000 paired deals, closer betting every time it is checked to): checking
+  // everything +0.11 big bets over leading the made hands; no hand class did better leading than checking.
   function checkToCloser(c) {
-    if (c.toCall > 0 || c.dRem < 1 || c.N < 2 || c.ip || c.cardAhead || c.p.bot.snow || c.myLast == null) return null;
+    if (c.toCall > 0 || c.dRem < 1 || c.N < 2 || c.ip || c.p.bot.snow || c.myLast == null) return null;
     // tied with the closer in cards drawn; a player behind who drew fewer has the betting lead (flopRules' MMG check)
     const sc = sureCloser(c.game, c.p, c.st, 2);
     if (!sc || sc.k !== c.myLast) return null;
     c.p.bot.sureCloser = c.st;
-    return act('check', 'Check, ' + (c.drawing ? 'drawing ' + c.nextDraw + ' to ' + hstr(c.keepNow) : mk(c.hn.short)) + '. ' + capTxt(whoTxt(sc.closer)) + (sc.closer.isHuman ? ' close' : ' closes') + ' the action and drew ' + sc.k + ', the same as me, a card ahead of ' + moreTxt(sc.more, c.st) +
-      ': checked to, the closer bets every time rather than give the bigger draw a free draw. So my check gives no free draw, and I don\'t have to build the pot out of position with a draw that is only even with the closer.', 'standard');
+    const head = capTxt(whoTxt(sc.closer)) + (sc.closer.isHuman ? ' close' : ' closes') + ' the action and drew ' + sc.k + ', the same as me, a card ahead of ' + moreTxt(sc.more, c.st) +
+      ': checked to, the closer bets every time rather than give the bigger draw a free draw. ';
+    if (!c.drawing) return act('check', 'Check ' + mk(c.hn.short) + ', planning to stand pat. ' + head + 'So I check my whole range here, made hands too: a lead only lets the bigger draw call one bet, while checking lets the automatic bet in, and a check-raise then makes the bigger draw call two bets cold.', 'standard');
+    return act('check', 'Check, drawing ' + c.nextDraw + ' to ' + hstr(c.keepNow) + '. ' + head + 'So my check gives no free draw, and I check my whole range here rather than build the pot out of position with a draw that is only even with the closer.', 'standard');
   }
   function closerBet(c) {
     if (c.toCall > 0 || c.dRem < 1 || c.N < 2 || !c.ip || c.cardAhead || c.p.bot.snow || c.allInOpp || c.myLast == null || c.myLast > 2 || c.nextDraw > 2) return null;
@@ -5087,17 +5110,59 @@ window.TD = window.TD || {};
     return act('bet', 'Bet, ' + (c.drawing ? 'drawing ' + c.nextDraw + ' to ' + hstr(c.keepNow) : mk(c.hn.short)) + '. It was checked to me, last to act, and I drew ' + c.myLast + ', a card ahead of ' + moreTxt(more, c.st) +
       ': checking behind would give the bigger draw a free draw, so the player who closes the action bets every time here.', 'card-ahead');
   }
-  // after checking to the sure bettor, facing its bet. Sims (tests/multiway_check_sim.js, 660 paired deals over four
-  // hands in 2-7 and A-5, Nov 26): leading, check-calling and check-raising came out within noise of each other (check
-  // minus bet -0.06 to +0.01 big bets, check-raise minus check-call -0.32 to +0.73, each about 0.13 to 0.4 standard
-  // error). So the check stands, the main answer is the usual call-or-fold, and a quarter of the draws check-raise so
-  // the closer's automatic bet always risks a raise (the raise also makes the bigger draw call two bets cold).
-  const CLOSER_CR = 0.25;
+  // after checking to the sure bettor, facing its bet. Nov 26 sims (tests/multiway_check_sim.js, 660 paired deals over
+  // four hands) were too noisy to separate check-call from check-raise; Nov 30 (his hand #37, tests/hand37_closer_check_sim.js,
+  // 1,000 deals, closer calling one more bet) found check-raising about 0.5 big bets better than check-calling across the
+  // range, and folding one-card draws to the automatic bet a clear loss (bot answer 0.33 vs check-call 0.61 big bets for
+  // draws to an eight). Nov 30, his words "Fix these three changes": a one-card draw never folds to that bet and
+  // check-raises most of the time (75%; the rest call, so the check-call range isn't only made hands); two-card draws
+  // (two draws left) keep the old quarter and the price rules.
+  const CLOSER_CR = 0.25, CLOSER_CR1 = 0.75;
+  // Dec 1, his standard for a one-card draw facing the closer's bet with one draw left, multiway (reverse implied
+  // odds): no eight draw in A-5, even 8-3-2-A; most seven draws, 7-6-2-A yes, 7-6-4-3 no. In levels (A-5 ace = 2,
+  // seven = 8), so 2-7 gets the same shapes one rank up: seven draws, 8-6s, and 8-7s with a deuce or trey
+  function closerDecent(keep) { const r = keep.map(TD.rankOf).sort((a, b) => b - a); return r[0] < 8 || (r[0] === 8 && (r[1] <= 6 || r[3] <= 3)); }
   function closerAnswer(c) {
-    if (c.p.bot.sureCloser !== c.st || c.toCall === 0 || c.lvl !== 1 || !c.canRaise || c.allInOpp) return null;
-    if (!(c.drawing && c.nextDraw <= 2) || R() >= CLOSER_CR) return null;
+    if (c.p.bot.sureCloser !== c.st || c.toCall === 0 || c.lvl !== 1 || c.allInOpp) return null;
     const left = c.opps.filter((q) => !q.allIn && q.roundBet < c.game.currentBet);
-    return act('raise', 'Check-raise, drawing ' + c.nextDraw + ' to ' + hstr(c.keepNow) + '. I checked to the closer, who bets every hand here, so the bet says little about its hand; a check-raise now and then (about ' + Math.round(CLOSER_CR * 100) + '% of the time, otherwise I just call) keeps that automatic bet honest' + (left.length ? ' and makes ' + moreTxt(left, c.st).replace(/ \(drew \d\)/g, '') + ' call two bets cold to keep drawing' : '') + '. Simulated, checking and then calling or check-raising come out about even.', 'check-raise');
+    const cold = left.length ? ' and makes ' + moreTxt(left, c.st).replace(/ \(drew \d\)/g, '') + ' call two bets cold to keep drawing' : '';
+    // Nov 30, his words: "made 8 should check-raise every time planning to stay pat if no one reraises"
+    if (c.made && c.nextDraw === 0 && c.hn.top <= (A5 ? 9 : 8) && c.canRaise) // levels: in A-5 the ace is level 2, so an eight is level 9
+      return act('raise', 'Check-raise with ' + mk(c.hn.short) + ', planning to stand pat. I checked to the closer, who bets every hand here, so its bet says little about its hand: ' + mk('an eight or better') + ' is well ahead of that range, so I check-raise every time: it builds the pot while the closer\'s range is wide' + cold + '.', 'value');
+    // Nov 30, his words: "Pat 9 should check-call and break and draw 1 card unless no decent 1 card draw is available
+    // then check fold". Dec 1, his standard, tighter here because the pot is multiway (reverse implied odds): no eight
+    // draw in A-5, even 8-3-2-A; most seven draws, 7-6-2-A yes, 7-6-4-3 no. In levels (A-5 ace = 2, seven = 8), so 2-7
+    // gets the same shapes one rank up: seven draws, 8-6s, and 8-7s with a deuce or trey (8-7-5-4 no)
+    if (c.made && c.nextDraw === 0 && c.hn.top === (A5 ? 10 : 9) && c.dRem === 1) {
+      const brk = candidates(c.hand, 1).filter((x) => x.n === 1 && closerDecent(x.keep)).sort((a, b) => b.val - a.val)[0];
+      if (brk) {
+        c.keepNow = brk.keep; c.nextDraw = 1; c.drawing = true; c.p.bot.nineBreak = { round: c.st, keep: brk.keep.slice() };
+        return act('call', 'Call, and break ' + mk(c.hn.short) + ' to draw 1 to ' + hstr(brk.keep) + ' (' + priceTxt(c) + '). I checked to the closer, who bets every hand here; ' + mk('a pat nine') + ' is too weak to check-raise and too weak to stand pat three-handed with a draw to come, but breaking to a smooth one-card draw is worth the price, even multiway.', 'standard');
+      }
+      return Object.assign(act('fold', 'Fold ' + mk(c.hn.short) + ' (' + priceTxt(c) + '). I checked to the closer, who bets every hand here; ' + mk('a pat nine') + ' is too weak to call and stand pat three-handed with a draw to come, and the draw under it is too rough to break to with the pot multiway (reverse implied odds).', 'standard'), { noMdf: true });
+    }
+    if (!(c.drawing && c.nextDraw <= 2)) return null;
+    // Nov 30, his words: "an unimproved 2 card draw after the 2nd draw is not getting enough odds to call still drawing 2"
+    if (c.nextDraw === 2 && c.dRem === 1)
+      return Object.assign(act('fold', 'Fold, drawing 2 to ' + hstr(c.keepNow) + ' (' + priceTxt(c) + '). With one draw left, a two-card draw makes a good hand too rarely to call, let alone check-raise, even against an automatic bet.', 'standard'), { noMdf: true });
+    // Dec 1 (his yes): the same standard holds for a one-card draw I am already on with one draw left: "Drawing at
+    // 8-5-4-A has too high reverse-implied odds to call a bet given the pot is multiway"
+    if (c.nextDraw === 1 && c.dRem === 1 && !closerDecent(c.keepNow))
+      return Object.assign(act('fold', 'Fold, drawing 1 to ' + hstr(c.keepNow) + ' (' + priceTxt(c) + '). With one draw left and the pot multiway, this draw is too rough to call even an automatic bet: when it gets there it is often second best (reverse implied odds).', 'standard'), { noMdf: true });
+    const one = c.nextDraw === 1, rate = one ? CLOSER_CR1 : CLOSER_CR;
+    if (c.canRaise && R() < rate) {
+      if (one) return act('raise', 'Check-raise, drawing 1 to ' + hstr(c.keepNow) + '. I checked to the closer, who bets every hand here, so the bet says little about its hand. With a one-card draw I check-raise most of the time (about ' + Math.round(CLOSER_CR1 * 100) + '%, otherwise I call): it builds the pot while the closer\'s range is wide' + cold + '.', 'check-raise');
+      return act('raise', 'Check-raise, drawing ' + c.nextDraw + ' to ' + hstr(c.keepNow) + '. I checked to the closer, who bets every hand here, so the bet says little about its hand; a check-raise now and then (about ' + Math.round(CLOSER_CR * 100) + '% of the time, otherwise I just call) keeps that automatic bet honest' + cold + '.', 'check-raise');
+    }
+    if (one) return act('call', 'Call, drawing 1 to ' + hstr(c.keepNow) + ' (' + priceTxt(c) + '). I checked to the closer, who bets every hand here, so its bet says little about its hand, and a one-card draw always continues at this price. About ' + Math.round(CLOSER_CR1 * 100) + '% of the time I check-raise here; this time I call.', 'standard');
+    return null;
+  }
+  // Nov 30 (his words "Fix these three changes"): as the closer, I bet automatically when checked to; check-raised by a
+  // player who checks its whole range to me, one more bet into that pot is too cheap to give up a one-card draw or a made
+  // hand (the sim had the closer folding ~41% of the time at about 9-to-1)
+  function closerDefend(c, r) {
+    if (r.type !== 'fold' || c.p.bot.autoBet !== c.st || c.toCall === 0 || c.toCall > c.unit || c.dRem < 1 || c.nextDraw > 1 || c.p.bot.snow) return r;
+    return act('call', 'Call, ' + (c.drawing ? 'drawing 1 to ' + hstr(c.keepNow) : mk(c.hn.short)) + ' (' + priceTxt(c) + '). I bet automatically as the closer, so my range here is wide, and the check-raise comes from a player who checks every hand to me, draws included: one more bet into this pot is too cheap to give up ' + (c.drawing ? 'a one-card draw' : 'a made hand') + '.', 'standard');
   }
 
   // re-raise discipline: 3-bets and beyond need a near-nut hand
@@ -8205,7 +8270,7 @@ window.TD = window.TD || {};
   const money = (n) => (n < 0 ? '-$' : '$') + Math.abs(Math.round(n)).toLocaleString();
   const SUIT_KEYS = ['s', 'h', 'd', 'c'];
   // version shown at the bottom of Settings: raise it with every published update (live page and GitHub copy)
-  TD.VERSION = 133;
+  TD.VERSION = 139;
   // storage may be unavailable (sandboxed pages, private browsing, local files): never let it break the game
   const store = {
     get(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } },
