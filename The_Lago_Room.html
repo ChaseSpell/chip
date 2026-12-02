@@ -6170,33 +6170,64 @@ window.TD = window.TD || {};
     const budget = game.fastForward ? 30 : 80, t0 = performance.now();
     for (let it = 0; it < 160; it++) {
       if (it >= 60 && performance.now() - t0 > budget) break;
-      hp.reset(); const h = sampleOpponent(hm, hp); his.push({ v: TD.evalHand(h), miss: riverMiss(TD.handName(h)) });
+      hp.reset(); const h = sampleOpponent(hm, hp), hn = TD.handName(h), miss = riverMiss(hn); his.push({ v: TD.evalHand(h), miss, g: miss ? missGroup(hn) : null });
       mp.reset(); mine.push(TD.evalHand(sampleOpponent(mm, mp)));
     }
     const out = { his, mine };
     if (EQ_CACHE) EQ_CACHE[key] = out;
     return out;
   }
+  // (Dec 2, 2-7 hand #20) His missed hands sorted into kinds a player would name, so a river reason can say which of
+  // them my hand beats and which it loses to. A missed hand that beats mine is a thin bet against me, not a bluff.
+  const MISS_GROUPS = [['pair', 'busted pairs'], ['str', 'straights or flushes'], ['14', 'ace-high hands'], ['13', 'king lows'], ['12', 'queen lows']];
+  function missGroup(h) {
+    if (h.cat === 0) return String(Math.min(14, Math.max(12, h.top)));
+    return h.cat === 4 || h.cat === 5 || h.cat === 8 ? 'str' : 'pair';
+  }
   // How often my hand is best when he bets: b of his bets are bluffs (missed draws or snows), the rest value
   function riverCallOdds(c, opp, bFix) {
     const s = riverSamples(c, opp), mine = TD.evalHand(c.hand);
     let wB = 0, nB = 0, wV = 0, nV = 0;
-    for (const x of s.his) { const w = x.v > mine ? 1 : x.v === mine ? 0.5 : 0; if (x.miss) { wB += w; nB++; } else { wV += w; nV++; } }
+    const grp = {};
+    for (const x of s.his) {
+      const w = x.v > mine ? 1 : x.v === mine ? 0.5 : 0;
+      if (x.miss) { wB += w; nB++; if (x.g) { const e = grp[x.g] || (grp[x.g] = { n: 0, w: 0 }); e.n++; e.w += w; } } else { wV += w; nV++; }
+    }
+    const groups = nB >= 3 ? MISS_GROUPS.filter(([k]) => grp[k] && grp[k].n / nB >= 0.02).map(([k, name]) => ({ name, share: grp[k].n / nB, w: grp[k].w / grp[k].n })) : null;
     wB = nB >= 3 ? wB / nB : riverMiss(c.hn) ? 0.5 : 1;
     wV = nV ? wV / nV : 0;
     // vs a bot: it bluffs at the GTO rate (= my pot odds) when its range has the air for it; a range with fewer misses than
     // that (a pat range holds only its snows) can't, so its bluff share is the misses' share of its range
     const few = !opp.isHuman && bFix == null && nB + nV > 0 && nB / (nB + nV) < c.potOdds;
     const b = bFix != null ? bFix : opp.isHuman ? clamp(userPosterior(c.game).riverBluff, 0.03, 0.4) : few ? nB / (nB + nV) : c.potOdds;
-    return { b, wB, wV, win: b * wB + (1 - b) * wV, human: opp.isHuman, few };
+    return { b, wB, wV, win: b * wB + (1 - b) * wV, human: opp.isHuman, few, groups };
   }
   const pc0 = (x) => (x > 0 && x < 0.01 ? 'under 1' : Math.round(x * 100)) + '%';
+  const listTxt = (a) => (a.length <= 1 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1]);
+  // Dec 2 (2-7 hand #20): name which of his missed hands (or snows) my hand beats and which it loses to, instead of a
+  // percentage of "his bluffs": a missed hand that beats mine (a queen low against my Q-8) is a thin bet, not a bluff.
+  function missSplitTxt(o, oppPat) {
+    const noun = oppPat ? 'snows' : 'missed hands';
+    if (!o.groups || !o.groups.length) return null;
+    const beat = [], lose = [];
+    for (const g of o.groups) {
+      if (g.w >= 0.95) beat.push(g.name);
+      else if (g.w <= 0.05) lose.push(g.name);
+      else { beat.push('the worse ' + g.name); lose.push('the better ' + g.name); }
+    }
+    const all = listTxt(o.groups.map((g) => g.name));
+    if (!lose.length) return { txt: 'beats all of his ' + noun + ' (' + all + ')', thin: false };
+    if (!beat.length) return { txt: 'loses even to his ' + noun + ' (' + all + '), thin bets against this hand,', thin: true };
+    return { txt: 'beats his ' + listTxt(beat) + ' (about ' + pc0(o.wB) + ' of his ' + noun + '), loses to his ' + listTxt(lose) + ' (thin bets against this hand, not bluffs),', thin: true };
+  }
   function callOddsTxt(c, o, oppPat) {
     const bl = oppPat ? 'his snows' : 'his bluffs';
-    const beats = o.wB >= 0.95 ? 'beats ' + bl : o.wB <= 0.05 ? 'loses even to ' + bl : 'beats about ' + pc0(o.wB) + ' of ' + bl;
+    const split = missSplitTxt(o, oppPat);
+    const beats = split ? split.txt : o.wB >= 0.95 ? 'beats ' + bl : o.wB <= 0.05 ? 'loses even to ' + bl : 'beats about ' + pc0(o.wB) + ' of ' + bl;
     const vs = o.wV <= 0.01 ? 'none of his value bets' : 'about ' + pc0(o.wV) + ' of his value bets';
-    const bTxt = o.human ? 'he has shown a bluff in about ' + pc0(o.b) + ' of his river bets and raises' : o.few ? 'his range holds few ' + (oppPat ? 'snows' : 'missed hands') + ', so at most about ' + pc0(o.b) + ' of his bets here are ' + (oppPat ? 'snows' : 'bluffs') + ' (GTO would be ' + pc0(c.potOdds) + ')' : 'bluffing at the GTO rate, about ' + pc0(o.b) + ' of his bets here are ' + (oppPat ? 'snows' : 'bluffs');
-    return handTxt(c.hn) + ' ' + beats + ' and ' + vs + '; ' + bTxt + ', so it wins about ' + pc0(o.win) + ' (' + priceTxt(c) + ')';
+    const bWord = oppPat ? 'snows' : split && split.thin ? 'bluffs or thin bets' : 'bluffs';
+    const bTxt = o.human ? 'he has shown a bluff in about ' + pc0(o.b) + ' of his river bets and raises' : o.few ? 'his range holds few ' + (oppPat ? 'snows' : 'missed hands') + ', so at most about ' + pc0(o.b) + ' of his bets here are ' + bWord + ' (GTO would be ' + pc0(c.potOdds) + ')' : 'bluffing at the GTO rate, about ' + pc0(o.b) + ' of his bets here are ' + bWord;
+    return handTxt(c.hn) + ' ' + beats + ' and ' + (split ? 'beats ' : '') + vs + '; ' + bTxt + ', so it wins about ' + pc0(o.win) + ' (' + priceTxt(c) + ')';
   }
   // Heads-up, facing one river bet: call when the price pays, otherwise fold
   function riverCall(c, lead) {
@@ -8682,7 +8713,7 @@ window.TD = window.TD || {};
   const money = (n) => (n < 0 ? '-$' : '$') + Math.abs(Math.round(n)).toLocaleString();
   const SUIT_KEYS = ['s', 'h', 'd', 'c'];
   // version shown at the bottom of Settings: raise it with every published update (live page and GitHub copy)
-  TD.VERSION = 144;
+  TD.VERSION = 145;
   // storage may be unavailable (sandboxed pages, private browsing, local files): never let it break the game
   const store = {
     get(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } },
