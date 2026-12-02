@@ -4267,6 +4267,14 @@ window.TD = window.TD || {};
   // lays: (pot + big bet) / big bet). My range is sampled as he sees it; the snows are the weakest of my unmade hands
   // (the worst draws first), as many as the made pat hands call for.
   const SNOW_CAL = 1;
+  // Dec 2, his words: "65432 should never be snowed because 5432 is a great draw". A hand whose one-card draw is a
+  // seven or better (in levels, so A-5 a six or better, one rank lower) always draws at the last draw, a straight or a
+  // pair included: snows come from the hands with no such draw.
+  function greatDraw(hand) {
+    if (TD.policyDrawCount(hand, 1) !== 1) return false;
+    const keep = TD.policyKeep(hand, 1);
+    return keep.length === 4 && Math.max(...keep.map(TD.rankOf)) <= 7;
+  }
   function snowBudget(game, p, hand) {
     const key = 'sb' + p.seat;
     let base = EQ_CACHE && EQ_CACHE[key];
@@ -4280,7 +4288,7 @@ window.TD = window.TD || {};
         if (it >= 60 && performance.now() - t0 > budget) break;
         pool.reset(); const h = sampleOpponent(mm, pool); n++;
         if (TD.isMadeLow(h) && TD.policyDrawCount(h, 1) === 0) V++;
-        else J.push(TD.strengthNow(h, 1));
+        else if (!greatDraw(h)) J.push(TD.strengthNow(h, 1)); // a great draw never snows, so it fills no snow slot
       }
       const X = (game.pot() + game.stakes.big) / game.stakes.big;
       base = { V: V / n, J: J.map((x) => x).sort((a, b) => a - b), n, X };
@@ -4314,8 +4322,14 @@ window.TD = window.TD || {};
     }
     // Dec 1 (snow balance): heads-up on the last draw, the snows are set so my pat range holds 1 snow for every X real
     // pat hands, X being the odds he will get on a river bet. Every snow bets the river.
+    // Dec 2: a great draw never snows at the last draw, even one that started a snow earlier: draw to it
+    if (k === 2 && mem.snow && greatDraw(hand)) {
+      mem.snow = false; mem.snowAborted = true;
+      const keep = TD.policyKeep(hand, 1);
+      return { discard: keepIdx(hand, keep), reason: 'Snow given up at the last draw: ' + hstr(keep) + ' is a great one-card draw, so I draw to it rather than stand pat with ' + hstr(hand) + '.', tag: 'snow' };
+    }
     if (k === 2 && opps.length === 1 && !isCallingStation(game, opps[0])) {
-      const junk = mem.snow || !TD.isMadeLow(hand);
+      const junk = (mem.snow || !TD.isMadeLow(hand)) && !greatDraw(hand);
       if (junk) {
         const sb = snowBudget(game, p, hand);
         if (mem.snowLast === undefined) mem.snowLast = R() < sb.q;
@@ -5064,6 +5078,7 @@ window.TD = window.TD || {};
       else if (st === 2) r = turnRules(c);
       else r = riverRules(c);
     }
+    if (!r) r = checkToLead(c);
     if (!r) r = generic(c);
     // MoP ch. 29 (dry side pot): with an opponent all-in, a bluff that folds out the other live player only
     // hands the main pot to the all-in player — so no bluffs, snows or plays
@@ -5085,6 +5100,9 @@ window.TD = window.TD || {};
       r = c.toCall === 0 ? act('check', 'Check, drawing ' + c.nextDraw + ' to ' + hstr(c.keepNow) + '. With one draw left, a two-card draw makes a good hand too rarely to bet or raise: I check, and fold if bet into.', 'standard')
         : Object.assign(act('fold', 'Fold, drawing ' + c.nextDraw + ' to ' + hstr(c.keepNow) + ' (' + priceTxt(c) + '). With one draw left, a two-card draw makes a good hand too rarely to call, let alone raise.', 'standard'), { noMdf: true });
     }
+    // Dec 2 (his 2-7 hand #31): before the river, out of position, check to a player behind me who drew fewer cards
+    // (checkToLead); this catches a bet from any path, the generic equity/denial bet included. Snows aside.
+    if (r.type === 'bet' && r.tag !== 'snow') { const lead = checkToLead(c); if (lead) r = lead; }
     r = mdfFloor(c, r);
     r = noThreeAfterBet(c, r);
     r = closerDefend(c, r);
@@ -5161,6 +5179,27 @@ window.TD = window.TD || {};
     return after.some((a) => a.seat === opp.seat && a.type === 'call') ? 'called' : null;
   }
 
+  // Dec 2 (his 2-7 hand #31; his words: "always checking OOP to a player who drew less cards than you only applies
+  // before the river. There should be some river leading frequency even when behind in cards on the last draw"): with a
+  // draw still to come, a player behind me who drew fewer cards than I did on this draw, or who needs fewer cards than I
+  // do now (a pat player above all), has the betting lead and bets when checked to, so I check. A made hand facing a pat
+  // player behind plans the check-raise only with about 8-6-5-3-2 or better (patCheckRaiseOK), else calls or folds by
+  // the price. The river keeps its own leads.
+  function checkToLead(c) {
+    const { game, p, st } = c;
+    if (c.dRem < 1 || st < 1 || c.toCall > 0 || p.bot.snow || c.myLast == null) return null;
+    const leads = c.opps.filter((q) => !q.allIn && game.actOrder(q.seat) > game.actOrder(p.seat) && q.draws[st - 1] != null &&
+      (q.draws[st - 1] < c.myLast || (c.drawing && q.draws[st - 1] < c.nextDraw)));
+    if (!leads.length) return null;
+    const lead = leads.reduce((a, b) => (b.draws[st - 1] < a.draws[st - 1] ? b : a));
+    const k = lead.draws[st - 1], who = whoTxt(lead);
+    const theirs = capTxt(who) + (k === 0 ? ' stood pat' : ' drew ' + k);
+    const mine = c.drawing ? 'drawing ' + c.nextDraw + ' to ' + hstr(c.keepNow) : mk(c.hn.short);
+    const why = theirs + ' (I drew ' + c.myLast + ') and ' + (lead.isHuman ? 'act' : 'acts') + ' after me, so ' + (lead.isHuman ? 'you have' : 'has') + ' the betting lead and ' + (lead.isHuman ? 'bet' : 'bets') +
+      ' when checked to. Before the river, out of position, always check to the player who drew fewer cards.';
+    if (!c.drawing && c.made && k === 0 && patCheckRaiseOK(c) && c.canRaise !== false) { p.bot.crPlan = st; return act('check', 'Check ' + mine + ', planning to check-raise. ' + why, 'check-raise'); }
+    return act('check', 'Check, ' + mine + '. ' + why + (c.drawing ? ' Betting a draw into that range only builds a pot I am behind in.' : ' If bet into, I call or fold by the price.'), 'standard');
+  }
   function standardCheck(c) {
     if (!c.opp || c.ip || c.toCall > 0 || c.st < 2 || c.myLast !== 0 || c.oppLast !== 0 || c.p.bot.snow) return null;
     const his = calledHimLastStreet(c);
@@ -8016,7 +8055,8 @@ window.TD = window.TD || {};
     const prev = lastAgg(game, c.st - 1);
     const iWasAgg = !!prev && prev.seat === p.seat;
     // a player behind me who drew fewer cards than I did last time has the drawing lead (MMG)
-    const leadBehind = c.opps.find((o) => o.draws[c.st - 1] < myLast && game.actOrder(o.seat) > game.actOrder(p.seat));
+    const leadBehind = c.opps.filter((o) => o.draws[c.st - 1] < myLast && game.actOrder(o.seat) > game.actOrder(p.seat))
+      .reduce((a, o) => (!a || o.draws[c.st - 1] < a.draws[c.st - 1] ? o : a), null); // the one who drew fewest (Dec 2)
     let impl = c.drawing ? 0.04 * c.dRem : 0;
     if (c.toCall === 0) {
       if (leadBehind) {
@@ -8514,7 +8554,7 @@ window.TD = window.TD || {};
   const money = (n) => (n < 0 ? '-$' : '$') + Math.abs(Math.round(n)).toLocaleString();
   const SUIT_KEYS = ['s', 'h', 'd', 'c'];
   // version shown at the bottom of Settings: raise it with every published update (live page and GitHub copy)
-  TD.VERSION = 142;
+  TD.VERSION = 143;
   // storage may be unavailable (sandboxed pages, private browsing, local files): never let it break the game
   const store = {
     get(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } },
