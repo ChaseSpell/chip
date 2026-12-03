@@ -4300,7 +4300,10 @@ window.TD = window.TD || {};
   // Dec 1: snows on the last draw, so my pat range holds 1 snow for every X real pat hands (X = the odds a river bet
   // lays: (pot + big bet) / big bet). My range is sampled as he sees it; the snows are the weakest of my unmade hands
   // (the worst draws first), as many as the made pat hands call for.
-  const SNOW_CAL = 1;
+  // Dec 3: sims measured the snow share of HU pat bets into a drawer at 2-7 10% (price 12%); 1.1 brings it to about 13%.
+  // A-5 barely moves (9% at 1, 10% at 1.6): many A-5 lines hold few unmade hands that may snow (six-or-better draws never
+  // do), so it stays at 1 and the read below counts its snows as they are.
+  const SNOW_CAL = A5 ? 1 : 1.1;
   // Dec 2, his words: "65432 should never be snowed because 5432 is a great draw". A hand whose one-card draw is a
   // seven or better (in levels, so A-5 a six or better, one rank lower) always draws at the last draw, a straight or a
   // pair included: snows come from the hands with no such draw.
@@ -6184,6 +6187,15 @@ window.TD = window.TD || {};
     if (h.cat === 0) return String(Math.min(14, Math.max(12, h.top)));
     return h.cat === 4 || h.cat === 5 || h.cat === 8 ? 'str' : 'pair';
   }
+  // His pat river bet is balanced by his snows: a bot, heads-up since the last draw, stood pat on it while I drew, and
+  // I'm not a calling station to him (he snows only against players who fold)
+  // the bots' measured snow share of those bets, as a share of the GTO one (sims, Dec 3: 2-7 about 100%, A-5 about 80%)
+  const SNOW_READ = A5 ? 0.8 : 1;
+  function isBalancedPatBet(c, opp, bFix) {
+    if (bFix != null || opp.isHuman || c.N !== 1 || c.st !== 3) return false;
+    if (opp.draws[2] !== 0 || !(c.p.draws[2] > 0)) return false;
+    return c.game.players.filter((q) => q.draws.length >= 3).length === 2 && !isCallingStation(c.game, c.p);
+  }
   // How often my hand is best when he bets: b of his bets are bluffs (missed draws or snows), the rest value
   function riverCallOdds(c, opp, bFix) {
     const s = riverSamples(c, opp), mine = TD.evalHand(c.hand);
@@ -6198,9 +6210,13 @@ window.TD = window.TD || {};
     wV = nV ? wV / nV : 0;
     // vs a bot: it bluffs at the GTO rate (= my pot odds) when its range has the air for it; a range with fewer misses than
     // that (a pat range holds only its snows) can't, so its bluff share is the misses' share of its range
-    const few = !opp.isHuman && bFix == null && nB + nV > 0 && nB / (nB + nV) < c.potOdds;
-    const b = bFix != null ? bFix : opp.isHuman ? clamp(userPosterior(c.game).riverBluff, 0.03, 0.4) : few ? nB / (nB + nV) : c.potOdds;
-    return { b, wB, wV, win: b * wB + (1 - b) * wV, human: opp.isHuman, few, groups };
+    // Dec 3: except a bot that stood pat heads-up at the last draw against my draw: since Dec 1 its snows are set to the
+    // GTO share of its pat bets (1 per X real pat hands), so its bluff share is my pot odds, however few snows my sampled
+    // read of his range holds (the read had his snows at 1-2%, and made tens and jacks folded where they win 9-15%)
+    const bal = isBalancedPatBet(c, opp, bFix);
+    const few = !bal && !opp.isHuman && bFix == null && nB + nV > 0 && nB / (nB + nV) < c.potOdds;
+    const b = bFix != null ? bFix : opp.isHuman ? clamp(userPosterior(c.game).riverBluff, 0.03, 0.4) : few ? nB / (nB + nV) : bal ? c.potOdds * SNOW_READ : c.potOdds;
+    return { b, wB, wV, win: b * wB + (1 - b) * wV, human: opp.isHuman, few, bal, groups };
   }
   const pc0 = (x) => (x > 0 && x < 0.01 ? 'under 1' : Math.round(x * 100)) + '%';
   const listTxt = (a) => (a.length <= 1 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1]);
@@ -6226,7 +6242,7 @@ window.TD = window.TD || {};
     const beats = split ? split.txt : o.wB >= 0.95 ? 'beats ' + bl : o.wB <= 0.05 ? 'loses even to ' + bl : 'beats about ' + pc0(o.wB) + ' of ' + bl;
     const vs = o.wV <= 0.01 ? 'none of his value bets' : 'about ' + pc0(o.wV) + ' of his value bets';
     const bWord = oppPat ? 'snows' : split && split.thin ? 'bluffs or thin bets' : 'bluffs';
-    const bTxt = o.human ? 'he has shown a bluff in about ' + pc0(o.b) + ' of his river bets and raises' : o.few ? 'his range holds few ' + (oppPat ? 'snows' : 'missed hands') + ', so at most about ' + pc0(o.b) + ' of his bets here are ' + bWord + ' (GTO would be ' + pc0(c.potOdds) + ')' : 'bluffing at the GTO rate, about ' + pc0(o.b) + ' of his bets here are ' + bWord;
+    const bTxt = o.human ? 'he has shown a bluff in about ' + pc0(o.b) + ' of his river bets and raises' : o.bal ? (SNOW_READ >= 1 ? 'he stood pat heads-up, and his snows are set to the GTO share, so about ' + pc0(o.b) + ' of his pat bets here are snows' : 'he stood pat heads-up; his snows aim at the GTO share (' + pc0(c.potOdds) + '), but some of his lines hold few hands that can snow, so about ' + pc0(o.b) + ' of his pat bets here are snows') : o.few ? 'his range holds few ' + (oppPat ? 'snows' : 'missed hands') + ', so at most about ' + pc0(o.b) + ' of his bets here are ' + bWord + ' (GTO would be ' + pc0(c.potOdds) + ')' : 'bluffing at the GTO rate, about ' + pc0(o.b) + ' of his bets here are ' + bWord;
     return handTxt(c.hn) + ' ' + beats + ' and ' + (split ? 'beats ' : '') + vs + '; ' + bTxt + ', so it wins about ' + pc0(o.win) + ' (' + priceTxt(c) + ')';
   }
   // Heads-up, facing one river bet: call when the price pays, otherwise fold
@@ -6234,8 +6250,11 @@ window.TD = window.TD || {};
     const oppPat = c.oppLast === 0;
     const o = riverCallOdds(c, c.opp);
     const why = callOddsTxt(c, o, oppPat);
-    if (o.win >= c.potOdds + 0.01) return act('call', lead + ' Call: ' + why + '.', 'bluff-catch');
     const miss = riverMiss(c.hn) && c.myLast > 0;
+    if (o.win >= c.potOdds + 0.01) return act('call', lead + ' Call: ' + why + '.', 'bluff-catch');
+    // Dec 3: against balanced snows a made hand that beats them is at least break-even, and calling it is what keeps his
+    // snows from showing a profit; a missed draw still folds
+    if (o.bal && !miss && o.win >= c.potOdds - 0.002) return act('call', lead + ' Call: ' + why + '. That is break-even or better, and calling with the made hands that beat his snows is what keeps them from showing a profit.', 'bluff-catch');
     return Object.assign(act('fold', lead + ' Fold: ' + why + ', not enough.' + (miss ? ' A missed draw folds to a river bet. Facing a bet (not a raise), the river needs no MDF defense: a bettor can sometimes profit betting any hand, and folding here is still correct.' : ''), 'discipline'), { noMdf: true });
   }
   // Both pat, no bet yet: the worst of my pat hands bluff, 1 for every X value bets
@@ -6328,6 +6347,47 @@ window.TD = window.TD || {};
     return 0;
   }
 
+  // Dec 3 (the Badugi rule from his hand #52, for 2-7 and A-5): multiway, I stood pat at the last draw and every other
+  // player drew. A river bet is a value bet only against the hands that call it: a drawer who made a hand better than
+  // mine calls (often raises), a worse made hand calls only when it can beat some of a pat range (about an eight or
+  // better), and a missed draw folds. Weigh each opponent's sampled final hand by that, and compare betting with
+  // checking: called, I win the pot plus the calls only if I beat every caller, and lose about 1.4 bets otherwise
+  // (a better hand often raises). Pat nines and tens used to bet here on raw equity, which mostly counts the missed
+  // draws that fold, while the drawers read every multiway pat bet as a seven or an eight.
+  const MW_RAISED_LOSS = 1.4;
+  const mwPatCallLik = (h) => clamp((TD.strengthNow(h, 0) - 0.55) / 0.25, 0.02, 1);
+  function multiPatValue(c) {
+    const { game, p } = c;
+    const opps = c.opps, models = opps.map((o) => buildModel(game, o));
+    const known = new Set(p.hand.concat(p.discards || []));
+    const avail = [];
+    for (let k = 0; k < 52; k++) if (!known.has(k)) avail.push(k);
+    const pool = new Pool(avail);
+    const mv = TD.evalHand(p.hand), potB = c.pot / c.unit;
+    const iters = game.fastForward ? 120 : 300, t0 = performance.now(), budget = game.fastForward ? 30 : 120;
+    let n = 0, gain = 0, callW = 0, winW = 0;
+    for (let it = 0; it < iters; it++) {
+      if (it >= 80 && (it & 15) === 0 && performance.now() - t0 > budget) break;
+      pool.reset();
+      const hs = models.map((m) => sampleOpponent(m, pool));
+      const beats = hs.map((hh) => { const v = TD.evalHand(hh); return v > mv ? 1 : v === mv ? 0.5 : 0; });
+      const pcs = hs.map((hh, j) => (beats[j] < 1 ? 1 : mwPatCallLik(hh)));
+      const all = beats.reduce((a, b) => a * b, 1);
+      let evBet = 0;
+      const m = hs.length;
+      for (let mask = 0; mask < (1 << m); mask++) {
+        let pr = 1, k = 0, win = 1;
+        for (let j = 0; j < m; j++) {
+          if (mask & (1 << j)) { pr *= pcs[j]; k++; win *= beats[j]; } else pr *= 1 - pcs[j];
+        }
+        evBet += pr * (k === 0 ? potB : win * (potB + k) - (1 - win) * MW_RAISED_LOSS);
+      }
+      gain += evBet - all * potB;
+      for (let j = 0; j < m; j++) { callW += pcs[j]; winW += pcs[j] * beats[j]; }
+      n++;
+    }
+    return { gain: n ? gain / n : 0, beatCallers: callW > 0 ? winW / callW : 0.5 };
+  }
   function generic(c) {
     const fair = 1 / (c.N + 1);
     const impl = c.drawing ? 0.03 * c.dRem : 0;
@@ -6343,6 +6403,13 @@ window.TD = window.TD || {};
         const need = c.ip ? 0.53 - 0.07 * ncr : 0.55;
         if (Ec >= need) return act('bet', 'Bet ' + mk(c.hn.short) + ' for value: simulated against his likely range, it beats more than half of the hands that would call. MoP: value-bet the hands that beat at least half of his calling range.' + (ncr > 0.1 ? noCheckRaiseNote(c.game) : ''), 'value');
         return act('check', (c.ip ? 'Check back ' : 'Check ') + mk(c.hn.short) + ': simulated against his likely range, it doesn\'t beat half of the hands that would call a bet — the worse hands fold, so a bet gets called mainly by better. MoP: don\'t bet a hand that can only beat a bluff' + (c.ip ? ' in position on the river.' : '.'));
+      }
+      // Dec 3: multiway, I stood pat at the last draw and they all drew: a bet is judged by the hands that call it
+      if (c.st === 3 && c.N >= 2 && c.made && c.myLast === 0 && c.oppsLast.every((n) => n > 0)) {
+        const mv = multiPatValue(c), cut = c.ip ? 0.03 : 0.07;
+        const how = ' The players who drew call only with hands that can beat some of my pat bets (in practice an eight or better), and a hand that beats mine calls or raises. Simulated against their likely hands, about ' + Math.round(100 * mv.beatCallers) + '% of the calls come from hands ' + mk(c.hn.short) + ' beats';
+        if (mv.gain >= cut) return act('bet', 'Bet ' + mk(c.hn.short) + ' for value into the players who drew.' + how + ', so a bet gains about ' + mv.gain.toFixed(2) + ' big bets over checking.', 'value');
+        return act('check', (c.ip ? 'Check back ' : 'Check ') + mk(c.hn.short) + ': multiway, a bet from a pat hand is a value bet only against the hands that call it.' + how + ', so a bet ' + (mv.gain < 0 ? 'loses about ' + (-mv.gain).toFixed(2) : 'gains only about ' + mv.gain.toFixed(2)) + ' big bets over checking. Checking keeps the showdown against their missed draws for free.');
       }
       let thr = fair + (c.N === 1 ? 0.07 : 0.10) + (c.ip ? 0 : 0.05);
       if (c.st === 3) thr = c.N === 1 ? (c.ip ? 0.58 : 0.64) : fair + 0.2;
@@ -8417,6 +8484,52 @@ window.TD = window.TD || {};
     const raisedPre = game.actions.some((a) => a.seat === p.seat && a.street === 0 && a.type === 'raise');
     return { strong, raisedPre, snow: snowRate(game, p).rate, odds: c.unit / (c.pot + 2 * c.unit) };
   }
+  // Dec 2 (his hand #52): a multiway river bet is a value bet only against the hands that call it. I stood pat, two
+  // players drew one on every draw and checked: a drawer calls only with a badugi good enough to beat some of my value
+  // bets (a jack, ten or nine), never with a worse queen or king, and his missed draws fold. So weigh each opponent's
+  // sampled final hand by how likely it calls (riverCallLik, the same model as heads-up) and compare betting with
+  // checking: called, I win the pot plus the calls only if I beat every caller, and lose the bet otherwise. A hand that
+  // beats mine always calls.
+  // Returns the gain from betting in big bets, and how often a call comes from a hand I beat.
+  // a better badugi that drew usually raises a river bet (in the bots' own play, nearly every time), and the bettor
+  // pays it off: losing a called bet costs about 1.6 bets, not 1
+  const RAISED_LOSS = 1.6;
+  function multiRiverValue(c, pat, leadMul) {
+    const { game, p } = c;
+    const opps = c.opps, models = opps.map((o) => buildModel(game, o));
+    const known = new Set(p.hand.concat(p.discards));
+    const avail = [];
+    for (let k = 0; k < 52; k++) if (!known.has(k)) avail.push(k);
+    const pool = new Pool(avail);
+    const mv = TD.evalHand(p.hand), potB = c.pot / c.unit;
+    const iters = game.fastForward ? 120 : 360, t0 = performance.now(), budget = game.fastForward ? 30 : 140;
+    let n = 0, gain = 0, callW = 0, winW = 0;
+    for (let it = 0; it < iters; it++) {
+      if (it >= 80 && (it & 15) === 0 && performance.now() - t0 > budget) break;
+      pool.reset();
+      const hs = models.map((m) => sampleOpponent(m, pool));
+      const beats = hs.map((hh) => { const v = TD.evalHand(hh); return v > mv ? 1 : v === mv ? 0.5 : 0; });
+      // a hand that beats mine calls (with a pot this big, folding it to a possible bluff would be a big mistake), so a
+      // value bet is judged only on the calls; folding out better hands would make it a bluff, and those come from the
+      // hands with no showdown value
+      const pcs = hs.map((hh, j) => (beats[j] < 1 ? 1 : riverCallLik(hh, models[j].callW, leadMul, pat)));
+      const all = beats.reduce((a, b) => a * b, 1);
+      // betting, summed over who calls (each opponent independently)
+      let evBet = 0;
+      const m = hs.length;
+      for (let mask = 0; mask < (1 << m); mask++) {
+        let pr = 1, k = 0, win = 1;
+        for (let j = 0; j < m; j++) {
+          if (mask & (1 << j)) { pr *= pcs[j]; k++; win *= beats[j]; } else pr *= 1 - pcs[j];
+        }
+        evBet += pr * (k === 0 ? potB : win * (potB + k) - (1 - win) * RAISED_LOSS);
+      }
+      gain += evBet - all * potB;
+      for (let j = 0; j < m; j++) { callW += pcs[j]; winW += pcs[j] * beats[j]; }
+      n++;
+    }
+    return { gain: n ? gain / n : 0, beatCallers: callW > 0 ? winW / callW : 0.5, callRate: n ? callW / (n * opps.length) : 0 };
+  }
   function river(c, fair) {
     const { game, p, hn } = c;
     const t = hn.top;
@@ -8482,8 +8595,17 @@ window.TD = window.TD || {};
         return act('check', (c.ip ? 'Check back ' : 'Check ') + 'the ' + c.txt + ' — it doesn\'t beat half of the hands that would call a bet.');
       }
       if (c.made) {
-        if (c.E >= fair + 0.15) return act('bet', 'Bet the ' + c.txt + ' for value into ' + c.N + ' opponents.', 'value');
-        return act('check', 'Check the ' + c.txt + ' multiway.');
+        const lead0 = leadInto(game, 3);
+        const pat = strongPatLine(game, p, c, lead0);
+        const mr = multiRiverValue(c, pat, lead0 && lead0.seat === p.seat ? 1.3 : 0.6);
+        const margin = c.ip ? 0.06 : 0.12;
+        const drew = c.opps.filter((o) => o.draws[2] > 0).length;
+        const who = drew === c.N ? (c.N === 2 ? 'Both opponents' : 'All ' + c.N + ' opponents') + ' drew on the last draw' : drew > 0 ? drew + ' of my ' + c.N + ' opponents drew on the last draw' : 'Nobody drew on the last draw';
+        const pctB = Math.round(mr.beatCallers * 100);
+        const line = p.draws[2] === 0 ? ' I stood pat' + (pat && pat.strong ? ' and bet since the 2nd draw, a line that represents a strong made badugi' : '') + ', so ' : ' So ';
+        if (mr.gain >= margin) return act('bet', 'Bet the ' + c.txt + ' for value into ' + c.N + ' opponents. ' + who + '.' + line + 'what matters is the hands that would call: simulated against their ranges, my ' + hn.short + ' beats about ' + pctB + '% of them, enough to bet' + (c.ip ? '.' : ' even out of position.'), 'value');
+        const thinTxt = 'a drawer calls a bet only with a badugi good enough to beat some of my value bets, and his worse badugis and missed draws fold. Simulated against their ranges, my ' + hn.short + ' beats only about ' + pctB + '% of the hands that would call, so a bet is too thin: it gets paid by better hands and folds out worse.';
+        return act('check', (c.ip ? 'Check back ' : 'Check ') + 'the ' + c.txt + '. ' + who + '.' + line + thinTxt + (c.ip ? ' Checking back wins the pot at showdown whenever they missed.' : ''));
       }
       // no badugi. MMG (Quiz 3): a strong three-card hand heads-up against a one-card drawer is worth a value bet —
       // the drawer should expect some bluffs here and pays off with slightly worse three-cards
@@ -8595,6 +8717,14 @@ window.TD = window.TD || {};
       const why = s.txt + '. My ' + hstr(TD.playing(c.hand)) + ' beats ' + (beat >= 0.9 ? 'nearly every snow' : beat >= 0.6 ? 'most snows' : 'only some snows') + ', so it wins about ' + pct(win);
       if (win >= c.potOdds) return act('call', 'Call with the ' + c.txt + ', a bluff catcher against a snow. ' + why + ', enough for the price (' + priceTxt(c) + ').', 'bluff-catch');
       return act('fold', 'Fold the ' + c.txt + ' — it only beats a snow. ' + why + ', not enough for the price (' + priceTxt(c) + ').', 'discipline');
+    }
+    // Dec 3: a made badugi facing a bot's river bet after he stood pat heads-up and I drew beats every snow, and his snows
+    // come at the GTO rate (my pot odds), so it is at least a break-even bluff catcher: call. (Rough badugis folded here,
+    // read against a pat range that held few snows, while about 14% of those bets were snows.)
+    if (c.made && c.toCall > 0 && c.lvl === 1 && c.N === 1 && c.opp && !c.opp.isHuman && c.opp.draws.length === 3 && c.opp.draws[2] === 0 && p.draws[2] > 0 && !isCallingStation(game, p)) {
+      const b = c.potOdds, win = b + (1 - b) * c.E;
+      const pct = (x) => (x < 0.01 ? 'under 1' : Math.round(x * 100)) + '%';
+      if (win >= c.potOdds - 0.002) return act('call', 'Call with the ' + c.txt + ', a bluff catcher. He stood pat and bet; snowing at the GTO rate, about ' + pct(b) + ' of those bets are snows, and every badugi beats a snow; with ' + pct(c.E) + ' against his made badugis it wins about ' + pct(win) + ' (' + priceTxt(c) + '). Calling with the badugis that beat his snows is what keeps them from showing a profit.', 'bluff-catch');
     }
     if (!c.made && c.iBet && bluffy < 0.04) return act('fold', 'Fold the ' + c.txt + ' — my value bet got raised. Mastering Mixed Games (Quiz 3): nothing says I missed, and I was known to have a strong draw; without a real reason to think this player bluffs here, a three-card hand folds.', 'discipline');
     const behind = game.players.filter((q) => q !== p && !q.folded && !q.allIn && q.roundBet < game.currentBet).length;
@@ -8713,7 +8843,7 @@ window.TD = window.TD || {};
   const money = (n) => (n < 0 ? '-$' : '$') + Math.abs(Math.round(n)).toLocaleString();
   const SUIT_KEYS = ['s', 'h', 'd', 'c'];
   // version shown at the bottom of Settings: raise it with every published update (live page and GitHub copy)
-  TD.VERSION = 145;
+  TD.VERSION = 147;
   // storage may be unavailable (sandboxed pages, private browsing, local files): never let it break the game
   const store = {
     get(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } },
