@@ -6919,7 +6919,7 @@ window.TD = window.TD || {};
   const WHICH = ['1st', '2nd', '3rd'];
   const LATE = ['CO', 'BTN', 'SB'];
   const OPENER_DEF = ['LJ', 'HJ', 'CO']; // Chase (Nov 24): these openers defend 3-bets with every hand they open
-  function act(type, reason, tag) { return { type, reason, tag }; }
+  function act(type, reason, tag, noRobust) { return noRobust ? { type, reason, tag, noRobust } : { type, reason, tag }; }
   function opponentsOf(game, p) { return game.activePlayers().filter((q) => q !== p); }
   function isIP(game, p, opps) { return opps.every((q) => game.actOrder(q.seat) < game.actOrder(p.seat)); }
   const hstr = (cards) => cards.length ? TD.sortForDisplay(cards).map((c) => TD.rch(TD.rankOf(c))).join('-') : 'nothing';
@@ -7073,16 +7073,17 @@ window.TD = window.TD || {};
   function predrawKey(game, opp) {
     const acts = game.actions.filter((a) => a.street === 0 && a.seat === opp.seat && a.type !== 'post');
     const pos = game.posName(opp.seat);
-    let maxRaise = 0, callLevel = 0, checked = false;
+    let maxRaise = 0, callLevel = 0, checked = false, firstRaise = 0;
     for (const a of acts) {
+      if ((a.type === 'raise' || a.type === 'bet') && !firstRaise) firstRaise = a.level;
       if (a.type === 'raise' || a.type === 'bet') maxRaise = Math.max(maxRaise, a.level);
       if (a.type === 'call') callLevel = Math.max(callLevel, a.level);
       if (a.type === 'check') checked = true;
     }
     const raises = game.actions.filter((a) => a.street === 0 && (a.type === 'raise' || a.type === 'bet'));
     const opener = raises.length ? game.posName(raises[0].seat) : null;
-    if (maxRaise >= 4) return { key: '4bet', pos, opener };
-    if (maxRaise === 3) return { key: '3bet', pos, opener };
+    if (maxRaise >= 4) return { key: '4bet', pos, opener, firstRaise };
+    if (maxRaise === 3) return { key: '3bet', pos, opener, called4: callLevel >= 4 };
     if (maxRaise === 2) return { key: 'open', pos, opener };
     if (callLevel >= 3) return { key: 'call3', pos, opener };
     if (callLevel === 2) return { key: pos === 'BB' ? 'bbdefend' : 'call', pos, opener };
@@ -7096,8 +7097,13 @@ window.TD = window.TD || {};
     const late = LATE.includes(model.opener);
     switch (model.key) {
       case 'open': return rfi(i, model.pos) ? 1 : rfi(i, LOOSER[model.pos] || 'BTN') ? (h ? 0.8 : 0.3) : out;
-      case '3bet': return threeBetRange(i, 'BTN') ? 1 : (model.pos === 'BB' && i.kind === 'three' && !i.broken && i.t <= lv('7')) ? (['LJ', 'HJ'].includes(model.opener) ? 0.5 : 1) : (h && callThreeBetRange(i, 1, true)) ? 0.5 : out;
-      case '4bet': return fourBetRange(i) ? 1 : threeBetRange(i, 'BTN') ? 0.25 : out;
+      // Dec 8: a 3-bettor that then called a cap keeps pat queens at most (kings fold to it); a blind whose first
+      // raise was the 4-bet folds pat queens and kings to a raise and a 3-bet (or breaks them), so it is pat with a
+      // jack or better
+      case '3bet': if (model.called4 && i.kind === 'pat' && i.t > lv('Q')) return out;
+        return threeBetRange(i, 'BTN') ? 1 : (model.pos === 'BB' && i.kind === 'three' && !i.broken && i.t <= lv('7')) ? (['LJ', 'HJ'].includes(model.opener) ? 0.5 : 1) : (h && callThreeBetRange(i, 1, true)) ? 0.5 : out;
+      case '4bet': if (i.kind === 'pat' && i.t >= lv('Q') && (model.pos === 'SB' || model.pos === 'BB') && model.firstRaise >= 4) return out;
+        return fourBetRange(i) ? 1 : threeBetRange(i, 'BTN') ? 0.25 : out;
       case 'call': return coldCallRange(i, model.opener || 'CO') ? (threeBetRange(i, model.opener) ? 0.25 : 1) : h && bbDefendRange(i, 'BTN') ? 0.6 : out;
       case 'bbdefend': if (i.kind === 'three' && !i.broken && i.t <= lv('7')) return ['LJ', 'HJ'].includes(model.opener) ? (bbTopDraw(i) ? 0.1 : 0.5) : h ? 0.3 : out; // Rast mix vs early opens only (Nov 26)
         return bbDefendRange(i, model.opener || 'BTN') ? (threeBetRange(i, model.opener) ? 0.3 : 1) : out * 1.5;
@@ -7204,7 +7210,7 @@ window.TD = window.TD || {};
   function buildModel(game, opp) {
     const pk = predrawKey(game, opp);
     const callW = opp.isHuman ? 0.3 * clamp(1 + (userPosterior(game).riverFold - 0.35) * 2.5, 0.6, 1.6) : 0.3;
-    return { seat: opp.seat, key: pk.key, pos: pk.pos, opener: pk.opener, human: opp.isHuman, draws: opp.draws.slice(),
+    return { seat: opp.seat, key: pk.key, pos: pk.pos, opener: pk.opener, called4: !!pk.called4, firstRaise: pk.firstRaise || 0, human: opp.isHuman, draws: opp.draws.slice(),
       streets: [null, streetSummary(game, opp.seat, 1), streetSummary(game, opp.seat, 2), streetSummary(game, opp.seat, 3)], callW };
   }
   // keep k cards: the best playing subset of that size, padded with the lowest dead cards
@@ -7231,6 +7237,11 @@ window.TD = window.TD || {};
     const sub = TD.bestKeepSub(hand, dRem), natural = 4 - TD.POP[sub], bestV = TD.bestKeepSub.val;
     if (natural === 0) return 1;
     if (!TD.isMadeLow(hand)) return 0.04; // a snow
+    // Dec 8 (his hand #1): on the first two draws the bots keep every badugi with nothing low under it (bookKeep: the
+    // three cards under the top card are eight-high or worse), and a raised one stays pat: J-8-6-A and Q-T-5-2 stand
+    // pat. The draw tables alone would break most of them, which read a pat range as tens and better when about half
+    // of it is jacks and queens, so a pat jack saw ~10-15% against it and checked, giving a one-card draw free cards.
+    if (dRem >= 2 && lvDesc(hand)[1] > lv('7')) return 1;
     const rel = clamp(TD._bd.patVal(TD.evalHand(hand), dRem - 1) / Math.max(0.01, bestV), 0, 1);
     return 0.05 + 0.6 * rel * rel * rel;
   }
@@ -8122,7 +8133,7 @@ window.TD = window.TD || {};
     r = mdfFloor(c, r);
     r = noThreeAfterBet(c, r);
     // before the river, say which of the two jobs a bet or raise does (Janda; Chase's robust-equity rule)
-    if (dRem > 0 && (r.type === 'bet' || r.type === 'raise') && ['value', 'card-ahead', 'robust', 'denial'].includes(r.tag || 'value')) {
+    if (dRem > 0 && !r.noRobust && (r.type === 'bet' || r.type === 'raise') && ['value', 'card-ahead', 'robust', 'denial'].includes(r.tag || 'value')) {
       const b = betEV(c);
       r = act(r.type, r.reason.replace(/ for value/g, '') + robustTxt(b, N), r.tag === 'card-ahead' ? 'card-ahead' : robustTag(b));
     }
@@ -8315,6 +8326,30 @@ window.TD = window.TD || {};
       if (c.made && !c.drawing && !c.ip && aggOpp && c.canRaise && !isCallingStation(game, c.opp) && R() < 0.7) {
         p.bot.crPlan = c.st;
         return act('check', 'Check the ' + hn0(c) + ' to check-raise, planning to stand pat. We both drew ' + myLast + ', and ' + (c.opp.isHuman ? 'you were' : c.opp.name + ' was') + ' the last to bet or raise, so the action checks to ' + (c.opp.isHuman ? 'you' : 'that player') + ', and the last aggressor bets often when checked to. Mastering Mixed Games: having made a badugi, check-raise and stand pat. This is a mix, about 70% of the time; the rest of the time I lead out.', 'check-raise');
+      }
+      // Dec 8 (his hand #1): two pat jacks checked to his one-card draw after the 1st and 2nd draws. A pat hand never
+      // gives a free draw to a player drawing a card behind: when every player still to act after me drew more cards
+      // than I did, I bet, multiway and heads-up (a drawer who misses just checks behind a pat hand, so a check-raise
+      // rarely gets its chance). With another pat hand still to act behind me, the usual weighing below decides, since
+      // that hand does the betting. Paired sims (tests/badugi_pat_free_draw_sim.js, the bots' own ranges): betting the
+      // pat jacks after the 1st draw beat checking by about half a big bet per hand in both blinds.
+      const behindMe = c.opps.filter((o) => game.actOrder(o.seat) > game.actOrder(p.seat));
+      if (c.made && !c.drawing && behindMe.length && behindMe.every((o) => o.draws[c.st - 1] > myLast) && !c.opps.some((o) => o.allIn)) {
+        const all = behindMe.length === c.N;
+        const who = all ? (c.N === 1 ? (c.opp.isHuman ? 'You drew' : c.opp.name + ' drew') : 'Everyone else drew') : (behindMe.length === 1 ? (behindMe[0].isHuman ? 'You' : behindMe[0].name) + ', the only player left to act, drew' : 'Everyone left to act drew');
+        return act('bet', 'Bet the pat ' + c.txt + '. ' + who + ' more cards than I did, so checking would give a free draw to a hand that is a card or more behind: a drawer who misses just checks behind a pat hand. The pat hand keeps betting at each betting round (Greenstein); the drawing hand pays to draw.', 'card-ahead', true);
+      }
+      // Dec 8 (same hand, the small blind): another pat hand behind me and a drawer in the hand. Checking hands the
+      // betting to the pat hand behind, but the sims say lead: betting beat checking by about half a big bet per hand
+      // (J-8-6-A +0.49, the whole small-blind pat range +0.52, even with the big blind now betting when checked to).
+      // Strong pat hands (nine or better) mix in a check-raise about 15% of the time, since the pat hand behind bets.
+      if (c.made && !c.drawing && behindMe.length && behindMe.every((o) => o.draws[c.st - 1] >= myLast) && c.opps.some((o) => o.draws[c.st - 1] > myLast) && !c.opps.some((o) => o.allIn)) {
+        const patB = behindMe.filter((o) => o.draws[c.st - 1] === myLast), nmB = patB.length === 1 ? nameOf(patB[0]) : 'the other pat hands';
+        const drawers = c.opps.filter((o) => o.draws[c.st - 1] > myLast);
+        const dTxt = drawers.length === 1 ? (drawers[0].isHuman ? 'you are' : drawers[0].name + ' is') : 'the others are';
+        const strong = lvDesc(c.hand)[0] <= lv('9');
+        if (strong && c.canRaise && R() < 0.15) { p.bot.crPlan = c.st; return act('check', 'Check the pat ' + c.txt + ', planning to check-raise. ' + nmB.replace(/^./, (x) => x.toUpperCase()) + ' stood pat behind me and bets when checked to, so a strong pat hand mixes in a check-raise about 15% of the time; the rest of the time it leads.', 'check-raise'); }
+        return act('bet', 'Bet the pat ' + c.txt + '. ' + nmB.replace(/^./, (x) => x.toUpperCase()) + ' stood pat behind me, but ' + dTxt + ' still drawing, and a pat hand doesn\'t hand a drawer a free card: lead, and let the pat hand behind decide whether to raise.' + (strong ? ' (A nine badugi or better mixes in a check-raise about 15% of the time.)' : ''), 'card-ahead', true);
       }
       if (c.made && !c.drawing) {
         // Chase (Nov 21, Hand #131): a pat hand out of position bets into players who drew more cards than it did. They
@@ -8843,7 +8878,7 @@ window.TD = window.TD || {};
   const money = (n) => (n < 0 ? '-$' : '$') + Math.abs(Math.round(n)).toLocaleString();
   const SUIT_KEYS = ['s', 'h', 'd', 'c'];
   // version shown at the bottom of Settings: raise it with every published update (live page and GitHub copy)
-  TD.VERSION = 147;
+  TD.VERSION = 148;
   // storage may be unavailable (sandboxed pages, private browsing, local files): never let it break the game
   const store = {
     get(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } },
