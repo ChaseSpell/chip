@@ -1211,6 +1211,157 @@ body.theme-pixel .drawer-body h4, body.theme-pixel .rules h3 { font-family: var(
 body.theme-pixel .rv-head .ps { border-radius: 3px; border-color: #201820; color: #201820; }
 body.theme-pixel .mc { border-color: #201820; border-radius: 3px; background: #fffdf4; }
 
+/* ---------------- action ticker (v149, Chase's ask): every action of the hand in a strip at the top ----------------
+   Portrait: its own row under the info bar (the table starts lower, see TK_PORT in ui.js). Landscape: in the top bar,
+   between the name and the buttons. Instant feedback colours the user's chips: green approved, yellow mixed, red mistake. */
+#ticker { position: absolute; z-index: 21; display: none; --tk-fs: 17px; }
+body.ticker-on #ticker { display: block; }
+body.portrait #ticker { left: 18px; right: 18px; top: 154px; height: 58px; --tk-fs: 24px; }
+/* landscape: under the seats' action bubbles (the top seat's can reach the bar), above everything while its note shows;
+   left and right are set in ui.js placeTicker() to fit between the name and the buttons */
+body.landscape #ticker { left: 420px; right: 560px; top: 12px; height: 44px; z-index: 5; }
+body.landscape.compact #ticker { top: 9px; height: 50px; --tk-fs: 22px; }
+#ticker.tipping { z-index: 31; }
+.tk-row { height: 100%; display: flex; align-items: center; gap: 7px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; padding: 0 12px; white-space: nowrap;
+  border-radius: 12px; background: var(--panel-bg); border: 2px solid var(--panel-line); }
+.tk-row::-webkit-scrollbar { display: none; }
+.tk-row:empty { display: none; }
+.tk-a { flex: none; display: inline-flex; align-items: center; gap: 0.32em; height: 74%; padding: 0 0.55em 0 0.45em; border-radius: 999px; font-size: var(--tk-fs); font-weight: 800; line-height: 1;
+  color: var(--text); background: rgba(127, 127, 127, 0.16); border: 2px solid rgba(127, 127, 127, 0.38); font-variant-numeric: tabular-nums; }
+.tk-a i { font-style: normal; font-weight: 700; font-size: 0.66em; letter-spacing: 0.04em; opacity: 0.72; }
+.tk-a em { font-style: normal; font-weight: 700; }
+.tk-a.t-fold { opacity: 0.5; }
+.tk-a.t-bet, .tk-a.t-raise { background: rgba(214, 72, 40, 0.24); border-color: rgba(226, 96, 66, 0.75); }
+.tk-a.t-call { background: rgba(60, 160, 90, 0.20); border-color: rgba(76, 176, 104, 0.7); }
+.tk-a.t-draw { background: rgba(60, 120, 220, 0.20); border-color: rgba(84, 140, 230, 0.7); }
+.tk-a.me { box-shadow: 0 0 0 2px var(--accent); }
+.tk-a.fb { cursor: pointer; opacity: 1; box-shadow: none; }
+.tk-a.fb-agree { background: #2f9a52; border-color: #2f9a52; color: #ffffff; }
+.tk-a.fb-mixed { background: #e3b52a; border-color: #e3b52a; color: #1d1600; }
+.tk-a.fb-differs { background: #d63a2c; border-color: #d63a2c; color: #ffffff; }
+.tk-a.fb i { opacity: 0.85; }
+.tk-sep { flex: none; display: inline-flex; align-items: center; gap: 0.45em; padding-left: 0.6em; margin-left: 0.1em; border-left: 2px solid rgba(127, 127, 127, 0.45);
+  font-size: calc(var(--tk-fs) * 0.8); font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text); }
+.tk-sep:first-child { border-left: none; padding-left: 0; margin-left: 0; }
+.tk-pot { display: inline-flex; align-items: center; gap: 0.25em; color: var(--text-dim); letter-spacing: 0; font-variant-numeric: tabular-nums; }
+.tk-pot svg { width: 1.15em; height: 1.15em; fill: none; stroke: currentColor; stroke-width: 1.7; }
+#tk-tip { position: absolute; left: 50%; top: calc(100% + 8px); transform: translateX(-50%); display: none; z-index: 30; white-space: nowrap; text-align: center;
+  padding: 8px 18px; border-radius: 12px; background: var(--panel-solid); color: var(--text); border: 3px solid var(--accent); box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+  font-size: calc(var(--tk-fs) * 0.92); font-weight: 600; line-height: 1.35; }
+#tk-tip span { color: var(--text-dim); }
+#tk-tip.show { display: block; }
+#tk-tip.fb-agree { border-color: #2f9a52; } #tk-tip.fb-mixed { border-color: #e3b52a; } #tk-tip.fb-differs { border-color: #d63a2c; }
+/* each look's strip */
+body.theme-classic .tk-row { background: rgba(22, 11, 9, 0.85); border-color: rgba(212, 176, 106, 0.45); }
+body.theme-retro .tk-row { background: rgba(8, 14, 28, 0.88); border-color: #8fa6c8; }
+body.theme-retro .tk-a, body.theme-retro .tk-sep { color: #e6eef9; }
+body.theme-stars .tk-row { background: rgba(0, 0, 0, 0.6); border: 1px solid #4a4a4a; border-radius: 6px; }
+body.theme-pixel .tk-row { border-radius: 6px; border: 5px double #201820; }
+body.theme-pixel .tk-a, body.theme-pixel .tk-sep { font-family: var(--px-tall), sans-serif; font-weight: 400; letter-spacing: 0.5px; border-radius: 4px; }
+body.theme-pixel .tk-a { font-size: calc(var(--tk-fs) * 1.2); border-width: 3px; }
+body.theme-pixel .tk-sep { font-size: calc(var(--tk-fs) * 1.05); }
+body.theme-pixel .tk-a i { font-weight: 400; }
+body.theme-pixel .tk-a.me { box-shadow: 0 0 0 3px #3a58b0; }
+body.theme-pixel #tk-tip { border-radius: 6px; border-style: double; border-width: 7px; font-family: var(--px-tall), sans-serif; font-weight: 400; font-size: calc(var(--tk-fs) * 1.1); }
+
+/* ---------------- Trainer look (v149, Chase's ask, from his training app screenshot) ----------------
+   Near-black room, the table a thin grey oval line, round dark seats with the position over the stack, the seat to act
+   ringed in orange (yours in teal), gold coins, big white four-colour cards, flat coloured buttons, a grey ticker band.
+   Everything drawn here (no copied art, logos or names). */
+body.theme-trainer {
+  --bg: #121212;
+  --text: #f2f2f2; --text-dim: #a8a8a8; --muted: #7a7a7a;
+  --num: #ffffff; --accent: #6fd6c0; --accent-hi: #8fe3d1; --accent-lo: #2f5d55; --on-accent: #0d1f1b;
+  --panel-bg: #1d1d1d; --panel-line: #303030; --panel-solid: #1d1d1d;
+  --plate-bg: #1b1b1b; --plate-border: #3a3a3a; --plate-shadow: none;
+  --avatar-ring: #3a3a3a;
+  --felt-bg: transparent; --felt-line: transparent; --logo: transparent;
+  --rail-bg: transparent; --track-bg: transparent;
+  --label-bg: transparent; --label-text: #ffffff; --label-border: transparent;
+  --pill-bg: #2a2a2a; --pill-text: #ffffff; --pill-border: #4a4a4a;
+  --pill-empty-bg: #1b1b1b; --pill-empty-text: #4a4a4a;
+  --pill-pat-bg: #e6b23a; --pill-pat-text: #141414;
+  --bubble-bg: #2c2c2c; --bubble-text: #ffffff; --bubble-raise: #d9361a;
+  --btn-fold: #4a4a4a; --btn-call: #4c7d3e; --btn-raise: #d9361a; --btn-raise-text: #ffffff; --btn-draw: #2f6db0; --btn-neutral: #3a3a3a;
+  --card-face: #f2f2f2; --card-edge: transparent;
+  --card-back: #7d7d7d; --card-back-border: #a8a8a8;
+  --good: #6fd68f; --bad: #ff6b5e; --turn: rgba(240, 168, 90, 0.35);
+  --suit-s: #111111; --suit-c: #111111; --suit-h: #e5262a; --suit-d: #e5262a;
+  --serif: Roboto, "Segoe UI", system-ui, -apple-system, Arial, sans-serif;
+  --tr-orange: #f0a85a;
+}
+body.theme-trainer, body.theme-trainer button { font-family: Roboto, "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif; }
+body.theme-trainer.portrait { --tr-seat: 124px; }
+body.theme-trainer.landscape { --tr-seat: 104px; }
+/* table: one thin grey line */
+body.theme-trainer #table .shadow, body.theme-trainer #table .racetrack, body.theme-trainer .felt-logo, body.theme-trainer .felt-crest, body.theme-trainer #table .felt-light { display: none; }
+body.theme-trainer #table .rail { box-shadow: none; border: 5px solid #3c3c3c; inset: 30px; }
+body.theme-trainer #table .felt { box-shadow: none; background: transparent; }
+body.theme-trainer #table .felt::after { display: none; }
+/* top bar, info bar and the ticker band */
+body.theme-trainer #brand .t1 { font-family: inherit; font-weight: 600; letter-spacing: 0.5px; color: #ffffff; }
+body.theme-trainer #brand .crest { color: #ffffff; }
+body.theme-trainer #brand .t2 { color: #9a9a9a; }
+body.theme-trainer .tb { background: transparent; border: none; box-shadow: none; color: #ffffff; }
+body.theme-trainer .tb svg { stroke: #ffffff; }
+body.theme-trainer .tb.on { background: #2a2a2a; }
+body.theme-trainer #infobar { color: #a8a8a8; font-weight: 600; letter-spacing: 0.3px; }
+body.theme-trainer .ib-btn { background: #2a2a2a; border: none; color: #ffffff; }
+body.theme-trainer .tk-row { background: #262626; border: none; border-radius: 0; }
+body.portrait.theme-trainer #ticker { left: 0; right: 0; }
+body.landscape.theme-trainer .tk-row { border-radius: 10px; }
+body.theme-trainer .tk-a { height: 76%; background: #4a4a4a; border: 2px solid #8a8a8a; color: #ffffff; }
+body.theme-trainer .tk-a.t-fold { opacity: 0.45; }
+body.theme-trainer .tk-a.t-bet, body.theme-trainer .tk-a.t-raise { background: #4a4a4a; border-color: #e0623f; }
+body.theme-trainer .tk-a.t-call { background: #4a4a4a; border-color: #7fb26a; }
+body.theme-trainer .tk-a.t-draw { background: #4a4a4a; border-color: #6c9ad8; }
+body.theme-trainer .tk-a.me { box-shadow: 0 0 0 2px #6fd6c0; }
+body.theme-trainer .tk-a.fb { box-shadow: none; }
+body.theme-trainer .tk-a.fb-agree { background: #1f8f45; border-color: #2bb15a; }
+body.theme-trainer .tk-a.fb-mixed { background: #d9a520; border-color: #f0c040; }
+body.theme-trainer .tk-a.fb-differs { background: #c9301f; border-color: #ef4a36; }
+body.theme-trainer .tk-sep { border-left-color: #555555; color: #ffffff; }
+body.theme-trainer .tk-pot { color: #d8d8d8; }
+/* seats: a dark circle with the position over the stack; the name is left off, as in the screenshot */
+body.theme-trainer .seat .plate, body.theme-trainer .seat.hero .plate { width: var(--tr-seat); height: var(--tr-seat); left: calc(var(--tr-seat) / -2); top: calc(var(--tr-seat) / -2);
+  border-radius: 50%; padding: 0; gap: 0; flex-direction: column; justify-content: center; background: #1b1b1b; border: 4px solid #3a3a3a; }
+body.theme-trainer .seat .avatar, body.theme-trainer .seat .pname { display: none; }
+body.theme-trainer .seat .ptext { flex: none; align-items: center; order: 2; }
+body.theme-trainer .seat .pstack { color: #ffffff; font-weight: 700; letter-spacing: 0; font-size: calc(var(--fs-stack) * 0.74); }
+body.theme-trainer .seat .pos { position: static; order: 1; border: none; background: none; padding: 0; color: #ffffff; letter-spacing: 0.5px; font-weight: 700; font-size: calc(var(--fs-stack) * 0.88); line-height: 1.05; }
+body.theme-trainer .seat .allin { background: #d9361a; border-radius: 6px; }
+body.theme-trainer .seat.hero .plate { border-color: #6fd6c0; }
+body.theme-trainer .seat.turn .plate { border-color: var(--tr-orange); box-shadow: 0 0 0 2px var(--tr-orange); }
+body.theme-trainer .seat.hero.turn .plate { border-color: #6fd6c0; box-shadow: 0 0 0 3px #6fd6c0, 0 0 22px rgba(111, 214, 192, 0.35); }
+body.theme-trainer .seat .timer circle { stroke: var(--tr-orange); }
+body.theme-trainer .seat.winner .plate { border-color: #f6c453; box-shadow: 0 0 0 3px #f6c453; }
+body.theme-trainer .seat.folded .plate { opacity: 0.5; filter: none; }
+body.theme-trainer .seat.folded .pos, body.theme-trainer .seat.folded .pstack { color: #777777; }
+body.theme-trainer .seat .draws i { border-radius: 8px; }
+body.theme-trainer .seat .bubble { border-radius: 8px; box-shadow: none; text-transform: uppercase; font-size: calc(var(--fs-bubble) * 0.9); letter-spacing: 0.04em; }
+body.theme-trainer .seat .bubble.raise, body.theme-trainer .seat .bubble.bet, body.theme-trainer .seat .bubble.cap { color: #ffffff; }
+body.theme-trainer .seat .bubble.call { background: #4c7d3e; color: #ffffff; }
+body.theme-trainer .seat .bubble.fold, body.theme-trainer .seat .bubble.muck { background: #3a3a3a; color: #bdbdbd; }
+body.theme-trainer .seat .bubble.draw { background: #2f6db0; }
+body.theme-trainer .seat .hand-label { border-radius: 8px; border: 2px solid #4a4a4a; background: #1d1d1d; }
+body.theme-trainer .seat .hand-label.win { background: #f6c453; border-color: #f6c453; color: #141414; }
+/* pot and bets: gold coins and plain white figures */
+body.theme-trainer #pot .pot-amt, body.theme-trainer .bet .amt { background: none; border: none; color: #ffffff; padding: 0 4px; font-weight: 700; }
+body.theme-trainer #pot .pot-game { color: #a8a8a8; opacity: 1; text-transform: uppercase; font-weight: 700; letter-spacing: 0.06em; }
+body.theme-trainer .chip { background: radial-gradient(ellipse 60% 55% at 50% 42%, #ffd77a 0 45%, #f2b64a 46% 74%, #c98a24 75% 100%); box-shadow: 0 0 0 1px #8a5a14, 0 2px 0 #7a4c10; }
+body.theme-trainer #dealer-btn { background: #ffffff; box-shadow: 0 0 0 2px #3a3a3a; color: #141414; font-weight: 800; }
+/* buttons: flat, rounded, white capitals */
+body.theme-trainer .abtn { border: none; border-radius: 12px; color: #ffffff; font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; box-shadow: none; }
+body.theme-trainer .abtn small { text-transform: none; font-weight: 600; }
+body.theme-trainer .abtn.raise, body.theme-trainer .abtn.pat { color: #ffffff; }
+body.theme-trainer .pre { background: #1d1d1d; border: 2px solid #3a3a3a; border-radius: 12px; }
+body.theme-trainer .pre.on { border-color: #6fd6c0; }
+body.theme-trainer #action-panel .msg { color: #e6e6e6; }
+body.theme-trainer #banner { background: #1d1d1d; border-color: #4a4a4a; border-radius: 14px; }
+body.theme-trainer #log-panel { background: #1a1a1a; border: 1px solid #333333; }
+body.theme-trainer #log-panel .lh { color: #bdbdbd; }
+body.theme-trainer #focus-tag { border-radius: 8px; }
+
 /* ---------------- card styles (v113, Chase's ask): the cards are their own choice, apart from the look ----------------
    body.deck-<style> is set from Menu > Appearance > Cards ("Match look" uses the look's own cards).
    These come last so they win over the card colours in each look's block above. */
@@ -1313,6 +1464,27 @@ body.deck-pixel .card.back { box-shadow: inset 0 0 0 5em var(--card-back-border)
 .deck-pick .dk.f em { position: absolute; left: 11px; right: 2px; top: 5px; bottom: 3px; border: 1px solid #a9b0e6; border-radius: 2px; }
 .deck-pick .dk.f i { position: absolute; right: 2px; bottom: 1px; font-style: normal; font-weight: 700; font-size: 22px; line-height: 1; }
 .deck-pick .auto-l { font-size: 12px; font-weight: 700; opacity: 0.8; }
+
+/* Trainer cards (v149): plain light-grey faces, a big suit at the top and a big rank under it (no corners),
+   four colours on; grey backs with a lighter rim */
+body.deck-trainer {
+  --card-face: #f2f2f2; --card-edge: transparent;
+  --card-back: #7d7d7d; --card-back-border: #a8a8a8;
+  --suit-s: #111111; --suit-c: #111111; --suit-h: #e5262a; --suit-d: #e5262a;
+}
+body.four-color.deck-trainer { --suit-c: #6fae3a; --suit-d: #1d6fe0; }
+body.deck-trainer .card { border-radius: 6em; }
+body.deck-trainer .card.face { box-shadow: 0 3em 0 rgba(0, 0, 0, 0.35); }
+.card .tsu { display: none; }
+body.deck-trainer .card .cr, body.deck-trainer .card .face-letter, body.deck-trainer .card .face-frame, body.deck-trainer .card .pp, body.deck-trainer .card .pip { display: none; }
+body.deck-trainer .card .tsu { display: block; position: absolute; left: 50%; top: 30%; width: 54em; height: 54em; transform: translate(-50%, -50%); fill: currentColor; }
+body.deck-trainer .card .jr { display: block; position: absolute; left: 0; right: 0; bottom: 6%; text-align: center; line-height: 1;
+  font-family: Roboto, "Segoe UI", system-ui, Arial, sans-serif; font-weight: 600; font-size: 56em; color: currentColor; }
+body.deck-trainer .card .jr.t10 { letter-spacing: -0.06em; font-size: 50em; }
+body.deck-trainer .card.sm .tsu { top: 30%; width: 60em; height: 60em; }
+body.deck-trainer .card.sm .jr { font-size: 62em; bottom: 4%; }
+body.deck-trainer .card.sm .jr.t10 { font-size: 54em; }
+body.deck-trainer .card.back { box-shadow: inset 0 0 0 4em var(--card-back-border), 0 3em 0 rgba(0, 0, 0, 0.35); border-radius: 6em; }
 
 </style>
 </head>
@@ -1446,6 +1618,7 @@ body.deck-pixel .card.back { box-shadow: inset 0 0 0 5em var(--card-back-border)
       <symbol id="ic-rules" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .9-1 1.7M12 17h.01"/></symbol>
       <symbol id="ic-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
       <symbol id="ic-sound" viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4V5z"/><path class="wave" d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></symbol>
+      <symbol id="ic-coins" viewBox="0 0 24 24"><ellipse cx="12" cy="17.5" rx="8" ry="3"/><path d="M4 17.5v-3M20 17.5v-3"/><ellipse cx="12" cy="14" rx="8" ry="3"/><path d="M4 14v-3.5M20 14v-3.5"/><ellipse cx="12" cy="10.5" rx="8" ry="3"/><path d="M6 6.5v-1M18 6.5v-1"/><ellipse cx="12" cy="6.5" rx="6" ry="2.2"/></symbol>
       <symbol id="ic-chips" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v8M8 12h8"/></symbol>
     </defs>
   </svg>
@@ -1514,6 +1687,8 @@ body.deck-pixel .card.back { box-shadow: inset 0 0 0 5em var(--card-back-border)
         <span id="infobar-left"><span id="hand-no"></span><span id="god-tag" title="God mode: you see every hand (G to turn off)">God mode</span></span>
         <span id="infobar-right"><button id="ib-chips" class="ib-btn port-only">+ Chips</button><span id="session-net"></span></span>
       </div>
+
+      <div id="ticker"><div class="tk-row" id="tk-row"></div><div id="tk-tip"></div></div>
 
       <div id="table">
         <div class="floor"></div>
@@ -2392,7 +2567,10 @@ window.TD = window.TD || {};
     // "Marco calls" / "You call"
     say(p, third, second) { return p.isHuman ? 'You ' + second : p.name + ' ' + third; }
     record(seat, type, amount, extra) {
-      this.actions.push(Object.assign({ seat, street: this.street, type, amount: amount || 0, level: this.betLevel }, extra || {}));
+      const a = Object.assign({ seat, street: this.street, type, amount: amount || 0, level: this.betLevel }, extra || {});
+      // v149 instant feedback: the coach's verdict on this decision rides on the action, for the ticker
+      if (this.pendingFb && type !== 'post') { if (this.pendingFb.seat === seat) a.fb = this.pendingFb; this.pendingFb = null; }
+      this.actions.push(a);
     }
 
     /* ---------- deck ---------- */
@@ -2459,6 +2637,7 @@ window.TD = window.TD || {};
       else this.button = this.nextSeated(this.button);
       this.street = 0;
       this.actions = [];
+      this.pendingFb = null;
       this.handLog = [];
       this.reviewNotes = [];
       this.coachNotes = [];
@@ -2835,6 +3014,7 @@ window.TD = window.TD || {};
         canRaise: !!opts.canRaise
       });
       this.coachStats[verdict]++;
+      this.pendingFb = { seat: p.seat, v: verdict, user: label(ut), mix: dist };
       TD.AI.coachCommit(p, res, ut);
     }
     // (Nov 26, his ask) A bet or raise after a draw with very little equity is named for what it is, whether or not
@@ -2881,6 +3061,7 @@ window.TD = window.TD || {};
         eqAI: cmp.eqAI, eqUser: cmp.eqUser, flatPat
       });
       this.coachStats[verdict]++;
+      this.pendingFb = { seat: p.seat, v: verdict, user: desc(cmp.userKeep), mix: cmp.same ? 'the same draw' : desc(cmp.aiKeep) + (verdict === 'mixed' ? ' (about as good)' : '') };
     }
 
     addReview(p, reason, tag) {
@@ -8878,7 +9059,7 @@ window.TD = window.TD || {};
   const money = (n) => (n < 0 ? '-$' : '$') + Math.abs(Math.round(n)).toLocaleString();
   const SUIT_KEYS = ['s', 'h', 'd', 'c'];
   // version shown at the bottom of Settings: raise it with every published update (live page and GitHub copy)
-  TD.VERSION = 148;
+  TD.VERSION = 149;
   // storage may be unavailable (sandboxed pages, private browsing, local files): never let it break the game
   const store = {
     get(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } },
@@ -8938,6 +9119,12 @@ window.TD = window.TD || {};
   TD.SessionLog = SessionLog;
 
   /* ---------------- geometry (design px) ---------------- */
+  // v149 (Chase's ask): the action ticker, a strip of every action in the hand. In portrait it gets its own row
+  // under the info bar, so the table starts TK_PORT lower and the shortest stage grows by as much: the table below
+  // is the same one a stage TK_PORT shorter had, moved down (the dealer button spots stay where they were checked).
+  // In landscape it sits in the top bar between the name and the buttons, and nothing moves.
+  const TK_PORT = 64;
+  const tickerOn = () => document.body.classList.contains('ticker-on');
   // Retro theme (v105): the side seats' cards sit a little lower, in front of the cartoon above each nameplate
   const isRetro = () => document.body.classList.contains('theme-retro');
   // Retro (v106): the old online table's proportions - a smaller oval, the side players inside the room's corners,
@@ -9006,7 +9193,7 @@ window.TD = window.TD || {};
     };
   }
   function portraitGeo(H) {
-    const tTop = 158, tBot = H - 660, th = tBot - tTop, cy = tTop + th / 2;
+    const tTop = 158 + (tickerOn() ? TK_PORT : 0), tBot = H - 660, th = tBot - tTop, cy = tTop + th / 2;
     const yUp = Math.round(tTop + th * 0.30 + 22), yLo = Math.round(tTop + th * 0.70 + 6);
     const side = { cards: { x: 0, y: isRetro() ? -66 : -104 }, pills: { x: 0, y: 76 }, bubble: { x: 0, y: -58 }, label: { x: 0, y: 128 } };
     if (isStars()) {
@@ -9056,15 +9243,17 @@ window.TD = window.TD || {};
     'linear-gradient(135deg,#7a4b2a,#2a160c)', 'linear-gradient(135deg,#a33347,#3e0c18)', 'linear-gradient(135deg,#2f6f88,#0e2a36)',
     'linear-gradient(135deg,#8c7230,#2e240c)', 'linear-gradient(135deg,#5a3f99,#1c1236)', 'linear-gradient(135deg,#2f8a5c,#0c2e1e)'
   ];
-  const THEME_COLORS = { classic: '#160a08', light: '#e9edf2', dark: '#0b0d10', retro: '#0a1530', stars: '#1d1c2a', pixel: '#e3f0da' };
-  const THEMES = ['classic', 'light', 'dark', 'retro', 'stars', 'pixel'];
+  const THEME_COLORS = { classic: '#160a08', light: '#e9edf2', dark: '#0b0d10', retro: '#0a1530', stars: '#1d1c2a', pixel: '#e3f0da', trainer: '#121212' };
+  // Trainer (v149, Chase's ask): the look of a phone training app - a thin grey oval on near-black, round seats
+  // with the position and stack, big white four-colour cards, flat coloured buttons (drawn in-house)
+  const THEMES = ['classic', 'light', 'dark', 'retro', 'stars', 'pixel', 'trainer'];
   // Card styles (v113, Chase's ask): picked apart from the look; 'auto' (Match look) uses the look's own cards.
   // Stars is the coloured deck from his screenshot; Stars white is the v108 white Stars card.
   // Pixel (v131, Chase's ask): a handheld-game look, pixel lettering and pixel suits, drawn in-house
-  const DECKS = ['classic', 'light', 'dark', 'retro', 'stars', 'starswhite', 'pixel'];
+  const DECKS = ['classic', 'light', 'dark', 'retro', 'stars', 'starswhite', 'pixel', 'trainer'];
   const deckOf = (s) => (s.deck && s.deck !== 'auto' && DECKS.includes(s.deck)) ? s.deck : (DECKS.includes(s.theme) ? s.theme : 'classic');
   // these card styles come with the four-colour deck switched on (it can still be turned off)
-  const FOUR_COLOR_DECKS = ['retro', 'stars', 'starswhite', 'pixel'];
+  const FOUR_COLOR_DECKS = ['retro', 'stars', 'starswhite', 'pixel', 'trainer'];
 
   /* ---------------- sound ---------------- */
   const Sound = {
@@ -9115,7 +9304,8 @@ window.TD = window.TD || {};
     let center = '<svg class="pip"><use href="#su-' + s + '"/></svg><svg class="pip pxs"><use href="#px-' + s + '"/></svg>';
     if (r >= 11 && r <= 13) center = '<div class="face-frame"></div><div class="face-letter">' + ch + '</div>';
     el.innerHTML = '<div class="cr">' + corner + '</div>' + center + '<div class="cr br">' + corner + '</div>' + pipPanel(r, s, ch) +
-      '<div class="jr' + (rk === '10' ? ' t10' : '') + '">' + rk + '</div>'; // Stars cards' big rank (hidden in the other card styles)
+      '<div class="jr' + (rk === '10' ? ' t10' : '') + '">' + rk + '</div>' + // Stars cards' big rank (hidden in the other card styles)
+      '<svg class="tsu"><use href="#su-' + s + '"/></svg>'; // Trainer cards' big suit (v149; hidden in the other card styles)
     return el;
   }
   // Stars (v108): the card's picture panel - the pips in their usual places, a court panel for J Q K
@@ -9179,7 +9369,7 @@ window.TD = window.TD || {};
   class UI {
     constructor() {
       const saved = (() => { try { return JSON.parse(store.get('lago27.settings') || '{}'); } catch (e) { return {}; } })();
-      this.settings = Object.assign({ speed: 'normal', fourColor: false, sound: true, autoMuck: true, autoDeal: true, coach: true, zoom: true, everySeat: false, tapToShow: false, seatView: 'rotate', godMode: false, theme: 'classic', deck: 'auto', stakes: null, seatTrain: null, mode: 'play', trainSeat: null, trainGame: null, playGames: null, playSeats: 6 }, saved);
+      this.settings = Object.assign({ speed: 'normal', fourColor: false, sound: true, autoMuck: true, autoDeal: true, coach: true, zoom: true, everySeat: false, tapToShow: false, seatView: 'rotate', godMode: false, theme: 'classic', deck: 'auto', ticker: true, feedback: false, stakes: null, seatTrain: null, mode: 'play', trainSeat: null, trainGame: null, playGames: null, playSeats: 6 }, saved);
       // Game modes (Chase, Nov 24): regular play and Seat training are separate modes picked in the menu.
       // mode: the one being played; trainSeat / trainGame: Seat training's seat and its one game;
       // playGames: the games picked for regular play. seatTrain (what the table reads) is set only in Seat training.
@@ -9294,11 +9484,13 @@ window.TD = window.TD || {};
       const b = document.body;
       b.classList.toggle('four-color', !!this.settings.fourColor);
       b.classList.toggle('god-on', !!this.settings.godMode);
+      b.classList.toggle('ticker-on', this.settings.ticker !== false);
+      b.classList.toggle('fb-on', !!this.settings.feedback);
       THEMES.forEach((t) => b.classList.toggle('theme-' + t, this.settings.theme === t));
       const dk = deckOf(this.settings);
       DECKS.forEach((d) => b.classList.toggle('deck-' + d, dk === d));
       // the Retro theme moves the side seats' cards: lay the table out again when it is switched on or off
-      const rt = ['retro', 'stars'].includes(this.settings.theme) ? this.settings.theme : 'std'; // Stars has its own layout too
+      const rt = (['retro', 'stars'].includes(this.settings.theme) ? this.settings.theme : 'std') + (this.settings.ticker !== false ? '+tk' : ''); // Stars has its own layout too; the ticker takes a row in portrait
       if (this._rt !== undefined && this._rt !== rt && this.mode && document.getElementById('seat-0')) {
         GEO = this.mode === 'portrait' ? portraitGeo(this.H) : landscapeGeo();
         this.relayout();
@@ -9310,8 +9502,11 @@ window.TD = window.TD || {};
       if (meta) meta.setAttribute('content', THEME_COLORS[this.settings.theme] || '#160a08');
       Sound.on = !!this.settings.sound;
       const w = $('#tb-sound svg'); if (w) w.style.opacity = Sound.on ? 1 : 0.35;
-      if (this.game) { this.game.settings = this.settings; this.game.coachEnabled = this.settings.coach !== false; }
+      if (this.game) { this.game.settings = this.settings; this.game.coachEnabled = this.coachOn(); this.renderTicker(this.game); }
     }
+
+    // instant feedback needs the coach's verdicts, so it runs the coach even with Coach my decisions off
+    coachOn() { return this.settings.coach !== false || !!this.settings.feedback; }
 
     /* ---------- responsive layout ---------- */
     fit() {
@@ -9320,7 +9515,8 @@ window.TD = window.TD || {};
       const portrait = vw / vh < 0.85;
       const W = portrait ? 900 : 1600;
       // v133: Stars needs a slightly taller table on short phone screens so its upper side bets clear the pot amount
-      const H = portrait ? Math.round(Math.min(2100, Math.max(isStars() ? 1740 : 1600, (900 * vh) / vw))) : 900;
+      const tk = tickerOn() ? TK_PORT : 0;
+      const H = portrait ? Math.round(Math.min(2100 + tk, Math.max((isStars() ? 1740 : 1600) + tk, (900 * vh) / vw))) : 900;
       const s = Math.min(vw / W, vh / H);
       const stage = $('#stage');
       stage.style.width = W + 'px'; stage.style.height = H + 'px';
@@ -9405,6 +9601,7 @@ window.TD = window.TD || {};
 
     bindChrome() {
       $('#tb-review').onclick = () => this.toggleDrawer('review');
+      $('#ticker').onclick = (e) => this.tickerTap(e);
       $('#tb-history').onclick = () => this.toggleDrawer('history');
       $('#tb-stats').onclick = () => this.toggleDrawer('stats');
       $('#drawer-close').onclick = () => this.toggleDrawer(null);
@@ -9428,7 +9625,7 @@ window.TD = window.TD || {};
     attach(game) {
       this.game = game;
       game.settings = this.settings;
-      game.coachEnabled = this.settings.coach !== false;
+      game.coachEnabled = this.coachOn();
       this.refreshStakesText();
       this.update(game, {});
     }
@@ -9640,7 +9837,80 @@ window.TD = window.TD || {};
       }
       this.renderHeroLabel(game);
       this.refreshSelectable(game);
+      this.renderTicker(game);
       return Promise.resolve();
+    }
+
+    /* ---------- action ticker (v149, Chase's ask) ----------
+       Every action of the hand in order, one chip each (position, then X check, C call, B bet, R raise, F fold,
+       D2 draws two, PAT), with a divider at each round showing the pot. With Instant feedback on, the coach's verdict
+       colours your own chips: green = the AI's main play here (80%+ of the time), yellow = part of its mix (12%+, or
+       its main play under 80%), red = the AI almost never makes it (under 12%). Draws: green = the AI's draw, yellow =
+       a different draw that does about as well (within 2 points of equity), red = a draw that does worse.
+       Tap a coloured chip to see what the AI does there. */
+    renderTicker(game) {
+      const row = $('#tk-row');
+      if (!row || !game) return;
+      if (this.settings.ticker === false) { if (this._tk) { row.innerHTML = ''; this._tk = ''; } return; }
+      const fbOn = !!this.settings.feedback;
+      const acts = game.actions || [];
+      let pot = 0, sect = -1, html = '';
+      const sep = (k) => '<span class="tk-sep"><b>' + (k === 0 ? 'Predraw' : 'Draw ' + k) + '</b><span class="tk-pot"><svg><use href="#ic-coins"/></svg>' + money(pot) + '</span></span>';
+      const VW = { agree: 'Approved', mixed: 'Mixed', differs: 'Mistake' };
+      acts.forEach((a, i) => {
+        if (a.type === 'post') { pot += a.amount || 0; return; }
+        const sec = a.type === 'draw' ? a.drawIdx + 1 : a.street;
+        if (sec !== sect) { sect = sec; html += sep(sec); }
+        const p = game.players[a.seat];
+        let L = '', amt = '';
+        if (a.type === 'fold') L = 'F';
+        else if (a.type === 'check') L = 'X';
+        else if (a.type === 'call') L = 'C';
+        else if (a.type === 'bet') { L = 'B'; amt = money(a.to || a.amount); }
+        else if (a.type === 'raise') { L = a.level >= (TD.CONST.CAP_BETS || 4) ? 'Cap' : 'R'; amt = money(a.to || a.amount); }
+        else if (a.type === 'draw') L = a.n ? 'D' + a.n : 'Pat';
+        else return;
+        const me = p && p.isHuman && !game.allSeats;
+        const fb = fbOn && a.fb ? a.fb.v : '';
+        html += '<span class="tk-a t-' + a.type + (me ? ' me' : '') + (fb ? ' fb fb-' + fb : '') + '" data-i="' + i + '"' + (fb ? ' title="' + VW[fb] + '"' : '') + '>' +
+          '<i>' + escapeHTML(game.posName(a.seat) || '') + '</i><b>' + L + '</b>' + (amt ? '<em>' + amt + '</em>' : '') + '</span>';
+        pot += a.amount || 0;
+      });
+      // a new round with no action yet still shows its divider and pot
+      const cur = game.inDraw && game.drawRound >= 0 ? game.drawRound + 1 : game.street;
+      if (acts.length && !game.handOver && cur > sect && cur >= 0) html += sep(cur);
+      this.placeTicker();
+      if (html === this._tk) return;
+      this._tk = html;
+      row.innerHTML = html;
+      row.scrollLeft = row.scrollWidth;
+      this._tkGame = game;
+    }
+    // landscape: the strip fills the top bar between the name and the buttons (Add Chips comes and goes)
+    placeTicker() {
+      const tk = $('#ticker');
+      if (!tk) return;
+      if (this.mode !== 'landscape') { tk.style.left = tk.style.right = ''; this._tkPos = ''; return; }
+      const br = $('#brand'), tb = $('#toolbar');
+      if (!br || !tb || !tb.offsetWidth) return;
+      const L = br.offsetLeft + br.offsetWidth + 26, R = tb.offsetLeft - 18;
+      const k = L + 'px|' + (1600 - R) + 'px';
+      if (k === this._tkPos) return;
+      this._tkPos = k;
+      tk.style.left = L + 'px'; tk.style.right = (1600 - R) + 'px';
+    }
+    tickerTap(e) {
+      const el = e.target.closest('.tk-a.fb');
+      const tip = $('#tk-tip');
+      if (!el || !tip || !this._tkGame) { if (tip) { tip.classList.remove('show'); $('#ticker').classList.remove('tipping'); } return; }
+      const a = (this._tkGame.actions || [])[+el.dataset.i];
+      if (!a || !a.fb) return;
+      const VW = { agree: 'Approved play', mixed: 'Part of a mixed strategy', differs: 'Mistake' };
+      tip.className = 'show fb-' + a.fb.v;
+      $('#ticker').classList.add('tipping');
+      tip.innerHTML = '<b>' + VW[a.fb.v] + '</b> · you: ' + escapeHTML(a.fb.user) + '<br><span>AI here: ' + escapeHTML(a.fb.mix) + '</span>';
+      clearTimeout(this._tkTipT);
+      this._tkTipT = setTimeout(() => { tip.classList.remove('show'); $('#ticker').classList.remove('tipping'); }, 4000);
     }
 
     // discards can be marked any time before the draw (including during the betting round)
@@ -10533,10 +10803,12 @@ window.TD = window.TD || {};
         themeOpt('dark', 'Dark', '#0b0d10', '#171b21', 'inherit') +
         themeOpt('retro', 'FTP', 'linear-gradient(180deg,#0e1a44 0 42%,#b3121b 42% 100%)', 'radial-gradient(ellipse at 50% 40%,#2fb33f,#157a23)', 'inherit') +
         themeOpt('stars', 'Stars', 'linear-gradient(180deg,#2b2e42,#1a1926)', 'radial-gradient(ellipse at 50% 40%,#13702e,#0e5a24)', 'inherit') +
-        themeOpt('pixel', 'Pixel', 'radial-gradient(circle,#9aa58f 1.5px,transparent 2px) 0 0/12px 12px,#e3f0da', 'repeating-conic-gradient(#8cc45c 0 25%,#a6d672 0 50%) 0 0/6px 6px;box-shadow:0 0 0 3px #8a5128,0 0 0 5px #201820;border-radius:6px', 'inherit') + '</div>' +
+        themeOpt('pixel', 'Pixel', 'radial-gradient(circle,#9aa58f 1.5px,transparent 2px) 0 0/12px 12px,#e3f0da', 'repeating-conic-gradient(#8cc45c 0 25%,#a6d672 0 50%) 0 0/6px 6px;box-shadow:0 0 0 3px #8a5128,0 0 0 5px #201820;border-radius:6px', 'inherit') +
+        themeOpt('trainer', 'Trainer', '#121212', 'transparent;box-shadow:0 0 0 3px #4a4a4a', 'inherit') + '</div>' +
         '<div class="setting" style="border-bottom:none;padding-bottom:0"><div class="lbl">Cards<small>Any card style works with any look. Match look uses the look\'s own cards.</small></div></div>' +
         '<div class="theme-pick deck-pick" id="deck-pick">' + this.deckOpts() + '</div>' +
         '<div class="setting"><div class="lbl">Four-colour deck<small>Blue diamonds, green clubs — easier to spot flushes</small></div>' + sw('fourColor', s.fourColor) + '</div>' +
+        '<div class="setting"><div class="lbl">Action ticker<small>A strip at the top of the table with every action in the hand, round by round, and the pot at each draw</small></div>' + sw('ticker', s.ticker !== false) + '</div>' +
         '<div class="set-group">Table</div>' +
         '<div class="setting"><div class="lbl">Games<small>' + (train
           ? 'Seat training plays one game at a time: tap a game to switch to it. A change during a hand starts with the next hand.'
@@ -10555,6 +10827,7 @@ window.TD = window.TD || {};
         '<div class="setting"><div class="lbl">God mode<small>See every player\'s cards face up, and the cards each one throws away. The computer players still see only their own cards, and these hands don\'t teach them about your play. Works in every game and with Play every seat (all hands stay up, no hiding between turns). Applies at once; shortcut G.</small></div>' + sw('godMode', !!s.godMode) + '</div>' +
         '<div class="setting"><div class="lbl">Auto-muck losing hands<small>At showdown, muck when beaten by a hand already shown</small></div>' + sw('autoMuck', s.autoMuck) + '</div>' +
         '<div class="setting"><div class="lbl">Coach my decisions<small>Compare your actions and draws with the AI strategy (in Review)</small></div>' + sw('coach', s.coach !== false) + '</div>' +
+        '<div class="setting"><div class="lbl">Instant feedback<small>Colours each of your actions and draws in the ticker as you make them: green, the AI\'s main play (it makes it 80%+ of the time); yellow, part of its mix; red, a play the AI almost never makes (under 12%). For draws, yellow is a different draw that does about as well. Tap a coloured chip to see what the AI does there. Uses the coach, even with Coach my decisions off.</small></div>' + sw('feedback', !!s.feedback) + '</div>' +
         '<div class="setting"><div class="lbl">Sound effects</div>' + sw('sound', s.sound) + '</div>' +
         '<p class="muted land-only" style="font-size:13px;margin-top:14px">Keyboard: <span class="kbd">F</span> fold · <span class="kbd">C</span>/<span class="kbd">Space</span> check/call · <span class="kbd">R</span> bet/raise · <span class="kbd">1</span>–<span class="kbd">5</span> mark discards · <span class="kbd">D</span> draw · <span class="kbd">P</span> stand pat · <span class="kbd">G</span> God mode</p>' +
         '<p class="muted" id="app-version" style="font-size:12px;text-align:center;margin-top:14px">The Lago Room · Version ' + TD.VERSION + '</p>';
@@ -10593,13 +10866,16 @@ window.TD = window.TD || {};
         if (k === 'godMode') { this.setGodMode(!s.godMode, true); el.classList.toggle('on', !!s.godMode); return; }
         if (k === 'everySeat' && s.zoom !== false) { this.toast('Turn Zoom off to play every seat'); return; }
         if (k === 'tapToShow' && (s.zoom !== false || !s.everySeat)) return;
-        const cur = (k === 'zoom' || k === 'coach') ? s[k] !== false : !!s[k];
+        const cur = (k === 'zoom' || k === 'coach' || k === 'ticker') ? s[k] !== false : !!s[k];
         const wasEvery = !!s.everySeat && s.zoom === false;
         s[k] = !cur;
         if (k === 'zoom' && s.zoom) s.everySeat = false; // Zoom and play every seat don't mix
         el.classList.toggle('on', s[k]);
         this.saveSettings();
         if (k === 'sound') Sound.init();
+        // instant feedback colours the ticker: turning it on shows the ticker, hiding the ticker turns it off
+        if (k === 'feedback' && s.feedback && s.ticker === false) { s.ticker = true; const t = m.querySelector('.switch[data-k="ticker"]'); if (t) t.classList.add('on'); this.saveSettings(); }
+        if (k === 'ticker' && !s.ticker && s.feedback) { s.feedback = false; const f = m.querySelector('.switch[data-k="feedback"]'); if (f) f.classList.remove('on'); this.saveSettings(); }
         const isEvery = !!s.everySeat && s.zoom === false;
         if (k === 'zoom' || k === 'everySeat') syncEvery();
         if (wasEvery !== isEvery && live()) this.toast(isEvery ? 'Play every seat starts with the next hand' : 'Play every seat ends after this hand');
@@ -10636,6 +10912,7 @@ window.TD = window.TD || {};
         retro: '<span class="dk f" style="background:#fff;color:#111;box-shadow:0 0 0 1px rgba(0,0,0,.6);font-family:Arial,sans-serif"><b style="font-size:16px">A</b>' + sp + '</span>',
         stars: '<span class="dk f" style="background:linear-gradient(180deg,rgba(255,255,255,.16),rgba(0,0,0,.34)),#3d3d40;color:#fff;box-shadow:0 0 0 1px rgba(0,0,0,.6);font-family:Georgia,serif"><b style="font-size:10px">A</b><svg style="left:3px;top:12px;width:8px;height:8px"><use href="#su-s"/></svg><i>A</i></span>',
         starswhite: '<span class="dk f" style="background:#fff;color:#111;box-shadow:0 0 0 1px rgba(0,0,0,.35);font-family:Arial,sans-serif"><b style="font-weight:400;font-size:12px;left:2px">A</b><svg style="left:2px;top:14px;width:8px;height:8px"><use href="#su-s"/></svg><em></em></span>',
+        trainer: '<span class="dk f" style="background:#f2f2f2;color:#111;border-radius:3px;font-family:system-ui,Roboto,Arial,sans-serif"><svg style="left:7px;top:4px;width:12px;height:12px"><use href="#su-s"/></svg><i style="left:0;right:0;text-align:center;font-size:17px;top:17px;bottom:auto">A</i></span>',
         pixel: '<span class="dk f" style="background:#fffdf4;color:#201820;box-shadow:inset 0 0 0 2px #201820;border-radius:2px;font-family:&quot;Arial Black&quot;,system-ui,sans-serif;font-weight:900"><b style="font-size:13px;left:4px;top:2px">A</b><svg style="left:4px;top:17px;width:10px;height:10px"><use href="#px-s"/></svg></span>'
       };
       const back = {
@@ -10646,13 +10923,14 @@ window.TD = window.TD || {};
         stars: 'linear-gradient(118deg,transparent 0 36%,rgba(255,210,205,.16) 36% 50%,transparent 50%),linear-gradient(62deg,transparent 0 50%,rgba(255,210,205,.16) 50% 64%,transparent 64%),#b2403f;box-shadow:inset 0 0 0 2px #fbf7f7'
       };
       back.starswhite = back.stars;
+      back.trainer = '#7d7d7d;box-shadow:inset 0 0 0 2px #a8a8a8;border-radius:3px';
       back.pixel = 'repeating-conic-gradient(#e85a5a 0 25%,#f48b8b 0 50%) 0 0/6px 6px;box-shadow:inset 0 0 0 2px #fffdf4,inset 0 0 0 4px #201820;border-radius:2px';
       const opt = (k, label) => {
         const d = k === 'auto' ? deckOf(Object.assign({}, s, { deck: 'auto' })) : k;
         return '<button class="theme-opt' + (cur === k ? ' on' : '') + '" data-deck="' + k + '"><div class="sw">' + face[d] +
           '<span class="dk" style="background:' + back[d] + '"></span></div><div>' + label + '</div></button>';
       };
-      return opt('auto', 'Match look') + opt('classic', 'Classic') + opt('light', 'Light') + opt('dark', 'Dark') + opt('retro', 'FTP') + opt('stars', 'Stars') + opt('starswhite', 'Stars white') + opt('pixel', 'Pixel');
+      return opt('auto', 'Match look') + opt('classic', 'Classic') + opt('light', 'Light') + opt('dark', 'Dark') + opt('retro', 'FTP') + opt('stars', 'Stars') + opt('starswhite', 'Stars white') + opt('pixel', 'Pixel') + opt('trainer', 'Trainer');
     }
 
     showStakes() {
