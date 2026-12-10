@@ -3486,6 +3486,7 @@ window.TD = window.TD || {};
   const worded = (o) => { if (o && o.reason) o.reason = wordReason(o.reason); return o; };
   // SS2 on A-5 (notes/a5-ss2-notes.md): snowing isn't as effective, and since strong hands are easier
   // to make, bluffing is less profitable and you should make fewer plays.
+  const SNOW_PAT_NOW = 2 / 3; // share of planned snows that stand pat at the first draw (the rest draw one first)
   const SNOW_F = A5 ? 0.4 : 1, PLAY_F = A5 ? 0.5 : 1, BLUFF_F = A5 ? 0.7 : 1;
 
   /* ---------------- opening ranges: Mastering Mixed Games (the user's choice, 2026-11-18) ----------------
@@ -4166,8 +4167,17 @@ window.TD = window.TD || {};
       const why = ' SS2: holding three ' + RPL[tripR].toLowerCase() + ' means opponents will find it hard to make good hands — a natural spot to snow (used sporadically).';
       if (lvl === 1 && c.limpers.length === 0 && ['CO', 'BTN', 'SB'].includes(pos) && opts.canRaise) return act('raise', 'Raise with ' + hstr(p.hand) + ', planning to snow.' + why, 'snow');
       if (pos === 'BB' && lvl === 1) return opts.canRaise ? act('raise', 'Raise the BB option with ' + hstr(p.hand) + ', planning to snow.' + why, 'snow') : act('check', 'Check.');
-      if (pos === 'BB' && lvl === 2 && c.opps === 1) return act('call', 'Defend with ' + hstr(p.hand) + ', planning to snow heads-up.' + why, 'snow');
-      mem.snowPlan = false;
+      // Dec 10 (his 2-7 hand #60: the BB planned a snow with 8-7-7-7-4 but only called the open and drew one): a snow's
+      // predraw betting matches a real pat hand's, and pat hands are 3-bet before the draw, never just called. So the
+      // BB 3-bets and stands pat at the first draw (sims, 1,200 hands each line: 3-bet and pat right away beat 3-bet
+      // and draw one by about 0.4 big bet; call and draw one, the old line, was no better than 3-bet and draw one)
+      if (pos === 'BB' && lvl === 2 && c.opps === 1 && opts.canRaise) {
+        mem.snowPat = true;
+        return act('raise', '3-bet with ' + hstr(p.hand) + ', planning to snow. A snow is bet like a real pat hand, and pat hands are 3-bet before the draw, never just called.' + why, 'snow');
+      }
+      // he 4-bets my snow 3-bet: a real pat hand calls the last bet (closing the action at a big price), so the snow does too
+      if (pos === 'BB' && mem.snowPat && lvl >= 3 && c.opps === 1) return act('call', 'Call the 4-bet with ' + hstr(p.hand) + ' and keep the snow: a pat hand that 3-bet calls the last bet here, so the snow does too.', 'snow');
+      mem.snowPlan = false; mem.snowPat = false;
     }
     if (sc < 40 && !(pos === 'BB' && lvl === 1)) {
       if (pos === 'BB' && c.openerPos === 'SB' && c.opps === 1 && lvl === 2 && sc >= 30 && info.kind !== 'junk') { /* fall through */ }
@@ -4599,6 +4609,18 @@ window.TD = window.TD || {};
       }
     }
     // snow set-up from trips: draw one first, then stand pat (SS2: more believable than patting off the bat)
+    // Dec 10 (hand #60, then his words: "Just have to snow attempts mix it up by sometimes stand pat right away and
+    // sometimes draw 1 on the first draw"): every planned snow (the BB's 3-bet ones and the CO/BTN/SB opens) mixes the
+    // two. Sims (tests/hand60_snow_reraise_sim.js, hand60_snow_open_sim.js) favour patting at once against the bots
+    // (+0.2 to +0.7 big bet), but the bots don't adjust to snows; drawing one a third of the time keeps the first draw
+    // from giving the snow away (a pat at the first draw isn't always a snow, a one-card draw isn't always a real draw).
+    // (SS2: give up the snow once someone else stands pat, so a pat hand in front of me ends it before it starts)
+    if (mem.snowPlan && k === 0 && opps.some((o) => o.draws.length > k && o.draws[k] === 0)) { mem.snowPlan = false; mem.snowPat = false; }
+    if (mem.snowPlan && k === 0 && mem.snowNow === undefined) mem.snowNow = R() < SNOW_PAT_NOW;
+    if (mem.snowPlan && k === 0 && mem.snowNow) {
+      mem.snowPlan = false; mem.snow = true; mem.snowSince = 1;
+      return { discard: [], reason: 'Snow: stand pat with ' + hstr(hand) + ', as planned when I ' + (mem.snowPat ? '3-bet' : 'raised') + ' before the draw. The AI mixes its snows: about two times in three it stands pat right away, as the pat hand its raise represents; the rest of the time it draws one first. SS2: holding three of the key low cards makes a snow credible.', tag: 'snow' };
+    }
     if (mem.snowPlan && k === 0) {
       mem.snowPlan = false;
       const cnt = {};
@@ -4608,7 +4630,7 @@ window.TD = window.TD || {};
       hand.forEach((c, i) => { if (TD.rankOf(c) !== tripRank && (worst < 0 || TD.rankOf(c) > TD.rankOf(hand[worst]))) worst = i; });
       if (worst < 0) worst = hand.findIndex((c) => TD.rankOf(c) === tripRank);
       mem.snow = true; mem.snowSince = 1;
-      return { discard: [worst], reason: 'Snow set-up with ' + hstr(hand) + ': draw one now and stand pat from the next draw. SS2: holding three of the key low cards makes a snow credible, and drawing one first looks less suspicious than patting right away.', tag: 'snow' };
+      return { discard: [worst], reason: 'Snow set-up with ' + hstr(hand) + ': draw one now and stand pat from the next draw. The AI mixes its snows: about one time in three it draws one first, so its one-card draws and its pats at the first draw don\'t give the snow away. SS2: holding three of the key low cards makes a snow credible, and drawing one first looks less suspicious than patting right away.', tag: 'snow' };
     }
     let cands = candidates(hand, d, p);
     if (!cands.length) return { discard: [0, 1, 2, 3, 4], reason: 'Draw five.' };
@@ -9059,7 +9081,7 @@ window.TD = window.TD || {};
   const money = (n) => (n < 0 ? '-$' : '$') + Math.abs(Math.round(n)).toLocaleString();
   const SUIT_KEYS = ['s', 'h', 'd', 'c'];
   // version shown at the bottom of Settings: raise it with every published update (live page and GitHub copy)
-  TD.VERSION = 149;
+  TD.VERSION = 151;
   // storage may be unavailable (sandboxed pages, private browsing, local files): never let it break the game
   const store = {
     get(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } },
