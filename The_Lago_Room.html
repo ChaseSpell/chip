@@ -7144,6 +7144,15 @@ window.TD = window.TD || {};
   // the three cards under a badugi's top card are low (a seven or better): breaking it can make sense
   // (Greenstein: throw the king from a king and three low cards; MMG Quiz 3: break K-5-3-2 to 5-3-2)
   const lowUnder = (pat) => lvDesc(pat.keep)[1] <= lv('7');
+  // Dec 11 (his words: "make smooth kings break, and rough kings pat"): a smooth king badugi is a king over a three-card
+  // six or better, or over one of the smooth three-card sevens Mastering Mixed Games opens from the first seat (7-3-A,
+  // 7-2-A) (that line is my pick). It is played as the one-card draw under it and broken at the first draw; a rough king
+  // (K-7-4-2, K-9-4-2 and worse) stands pat.
+  const smoothKing = (cards) => {
+    if (cards.length !== 4 || TD.handName(cards).cat !== 0) return false;
+    const l = lvDesc(cards);
+    return l[0] === lv('K') && (l[1] <= lv('6') || (l[1] === lv('7') && l[2] <= lv('3') && l[3] === lv('A')));
+  };
   function infoOf(hand) {
     const opts = TD.keepOptions(hand, 3);
     const best = opts[0];
@@ -7152,7 +7161,7 @@ window.TD = window.TD || {};
     const two = opts.find((o) => o.n === 2);
     let kind, keep;
     // break only to a low three-card draw: a six or better, since the first draw never draws one to a seven or worse
-    if (pat && (best === pat || lvDesc(pat.keep)[1] > lv('6'))) { kind = 'pat'; keep = pat.keep; }
+    if (pat && !smoothKing(pat.keep) && (best === pat || lvDesc(pat.keep)[1] > lv('6'))) { kind = 'pat'; keep = pat.keep; }
     // a rough three-card hand the draw values would break (T-5-3: throw the ten, draw two to 5-3) is played
     // predraw as the two-card hand it will draw to, so the predraw decision and the draw agree
     else if (three && !(two && best === two)) { kind = 'three'; keep = three.keep; }
@@ -7759,7 +7768,9 @@ window.TD = window.TD || {};
     if ((r.type === 'call' || r.type === 'check') && opts.canRaise && i.broken && !mem.snow && !mem.rastFlat && !raisedBefore(game, p)) {
       const lvl = game.betLevel, what = lvl <= 1 ? 'Raise' : lvl === 2 ? '3-bet' : lvl === 3 ? '4-bet' : 'Cap it';
       mem.keepTri = null; mem.keepTriWhy = null; mem.drawTwoFirst = false;
-      r = act('raise', what + ' with a ' + hstr(i.pat.keep) + ' badugi (' + hstr(i.keep) + ' under it). ' + PAT_RAISE + ' At the draw I may still break it to ' + hstr(i.keep) + ' and draw one.', 'value');
+      r = smoothKing(i.pat.keep)
+        ? act('raise', what + ' with a ' + hstr(i.pat.keep) + ' badugi, a smooth king: at the first draw I\'ll throw the king and draw one to ' + hstr(i.keep) + ', and a one-card draw is raised and reraised before the first draw, never just called.', 'value')
+        : act('raise', what + ' with a ' + hstr(i.pat.keep) + ' badugi (' + hstr(i.keep) + ' under it). ' + PAT_RAISE + ' At the draw I may still break it to ' + hstr(i.keep) + ' and draw one.', 'value');
     }
     if ((r.type === 'call' || r.type === 'check') && opts.canRaise && i.kind === 'three' && !mem.snow && !mem.rastFlat) {
       if (!mem.drawTwoFirst && (mem.keepTri || i.t <= lv('6'))) {
@@ -8097,7 +8108,7 @@ window.TD = window.TD || {};
   // worse) was raised planning to stand pat: keep to that plan at every draw. Breaking it later (K-J-T-6 to J-T-6)
   // leaves a rough three-card draw hardly better than the badugi it broke.
   function patPlanned(game, p) {
-    if (TD.handName(p.hand).cat !== 0 || p.draws.some((n) => n > 0)) return false;
+    if (TD.handName(p.hand).cat !== 0 || p.draws.some((n) => n > 0) || smoothKing(p.hand)) return false;
     if (!game.actions.some((a) => a.street === 0 && a.seat === p.seat && a.type === 'raise' && a.level >= 3)) return false;
     return Math.max(...lvSortAscCards(p.hand).slice(0, 3).map(TD.rankOf)) > lv('6');
   }
@@ -8193,6 +8204,15 @@ window.TD = window.TD || {};
     }
     const bestDraw = cands.find((x) => x.n > 0);
     const pat = cands.find((x) => x.n === 0);
+    // Dec 11 (his words: "make smooth kings break, and rough kings pat"): a smooth king badugi throws the king at the
+    // first draw (Greenstein: that incomplete beats other incompletes, while the king badugi loses to other badugis)
+    if (k === 0 && pat && smoothKing(hand)) {
+      const under = cands.find((x) => x.n === 1 && x.keep.every((cc) => hand.includes(cc)) && Math.max(...x.keep.map(TD.rankOf)) < lv('K'));
+      if (under) {
+        mem.drawPlan = null;
+        return { discard: keepIdx(hand, under.keep), reason: '1st draw: break the ' + hn.short + ' badugi and draw one to ' + hstr(under.keep) + '. A smooth king badugi (a king over ' + (lvDesc(under.keep)[0] <= lv('6') ? 'a three-card six or better' : 'a smooth three-card seven') + ') throws the king: Greenstein — that incomplete beats other incompletes, while the king badugi loses to other badugis. Rough kings stand pat.', tag: '' };
+      }
+    }
     // Greenstein: A-2-7 to 3-4-7 in the blinds: draw two (a shot at the best incomplete), but not against a pat hand
     // ("the paradox of Badugi": initial pat hands are weak, so the seven draw is live), and not when the next card is a five or six
     if (k === 0) {
@@ -8276,6 +8296,40 @@ window.TD = window.TD || {};
   }
 
   /* ---------------- betting after the draws ---------------- */
+  // Dec 11 (his words): "Don't have the Q or K dugi always check-fold to one bet after the first draw, or even always
+  // check-fold after the 2nd draw is also patted, but instead after the first draw goes pat-pat, have the bot mix
+  // check-folding immediately, check-calling once and check-foldong the turn, and check-calling all the way to showdown
+  // (to catch snows)... it will usually end up check-folding before the river, but will call down often enough to
+  // prevent the in-position player from being able to profitably snow from the first draw at will."
+  // Heads-up, out of position, we both stood pat at every draw so far, I checked a queen or king badugi and he bet (not
+  // a raise). The three lines' shares are my pick, checked with tests/hand73_snow_at_will_sim.js; each street's call
+  // chance is the share of the lines still calling there, so the play needs no memory and Review gives the same mix.
+  const QK_DEF = { now: 0.30, once: 0.15, down: 0.55 }; // my pick (Dec 11), set by tests/hand73_snow_at_will_sim.js: snowing draws from the 1st draw then gain nothing over drawing
+  function patPatQK(c) {
+    const { game, p } = c;
+    if (c.N !== 1 || c.ip || c.toCall <= 0 || c.lvl !== 1 || !c.iChecked || !c.made || c.drawing || p.bot.snow) return false;
+    if (c.hn.top < lv('Q') || !p.draws.length || p.draws.some((n) => n !== 0) || c.opp.draws.some((n) => n !== 0) || c.opp.allIn) return false;
+    return game.actions.some((a) => a.street === c.st && a.seat === c.opp.seat && a.type === 'bet');
+  }
+  function patPatDefend(c) {
+    const { game, p } = c;
+    const w = TD.RANK_WORD[c.hn.top].toLowerCase();
+    const calls = game.actions.filter((a) => a.seat === p.seat && a.street >= 1 && a.street < c.st && a.type === 'call').length;
+    const need = c.potOdds * (1 + c.dRem);
+    if (c.E >= need) return act('call', 'Call with the ' + hn0(c) + ', planning to stand pat: about ' + Math.round(c.E * 100) + '% against the betting range, enough for this bet and the ones still to come (' + priceTxt(c) + ').');
+    const mix = 'We both stood pat from the 1st draw on. A ' + w + ' badugi is behind nearly every pat badugi, so it often folds before the river; but if it folded too often, a player could snow from the first draw at will and take the pot. So the AI mixes three lines: fold to the first bet (about ' + Math.round(QK_DEF.now * 100) +
+      '%), call once and fold the next bet (about ' + Math.round(QK_DEF.once * 100) + '%), and call down to showdown to catch snows (about ' + Math.round(QK_DEF.down * 100) + '%).';
+    if (calls === 0) {
+      if (R() < 1 - QK_DEF.now) return act('call', 'Call with the ' + hn0(c) + ', planning to stand pat. ' + mix + ' This time it calls' + (c.dRem > 0 ? '; on the next bet it either folds or keeps calling down.' : '.'), 'balance');
+      return act('fold', 'Fold the ' + hn0(c) + ' (' + priceTxt(c) + ', about ' + Math.round(c.E * 100) + '% against the betting range). ' + mix + ' This time it folds now.', 'balance');
+    }
+    if (calls === 1) {
+      const down = QK_DEF.down / (QK_DEF.once + QK_DEF.down);
+      if (R() < down) return act('call', 'Call again with the ' + hn0(c) + ', calling down to showdown to catch a snow. ' + mix + ' Having called once, it calls down about ' + Math.round(down * 100) + '% of the time from here.', 'balance');
+      return act('fold', 'Fold the ' + hn0(c) + ' now, after calling once (' + priceTxt(c) + '). ' + mix + ' Having called once, it folds here about ' + Math.round((1 - down) * 100) + '% of the time.', 'balance');
+    }
+    return act('call', 'Call with the ' + hn0(c) + ' to catch a snow, as part of calling down. ' + mix, 'balance');
+  }
   function priceTxt(c) { return 'getting ' + (c.pot / c.toCall).toFixed(1) + '-to-1, need ' + Math.round(c.potOdds * 100) + '% to break even'; }
   function myRoundActs(game, p) { return game.actions.filter((a) => a.street === game.street && a.seat === p.seat); }
   // Chase's notes: both pat, and he checked his pat hand behind on the turn — a better pat hand would very
@@ -8327,7 +8381,13 @@ window.TD = window.TD || {};
     // facing the pat player's bet after I checked a made badugi to it (vsPatMix): check-raise or check-call, mixed
     // (found from the hand itself, not only from memory, so Review gives the same answer when the user checked)
     const patBehind = dRem > 0 && c.iChecked && p.draws[st - 1] >= 1 && opps.some((o) => o.draws[st - 1] === 0 && game.actOrder(o.seat) > game.actOrder(p.seat));
-    if (!r && (mem.vsPat === st || patBehind) && c.toCall > 0 && c.lvl === 1 && c.made && !c.drawing && !mem.snow && !(mem.crPlan === st)) {
+    // (hand #73) heads-up, we both stood pat, and I checked to the player behind me who made the last raise before the draw
+    const prevAgg = st >= 1 ? lastAgg(game, st - 1) : null;
+    const patVsPat = dRem > 0 && c.iChecked && N === 1 && p.draws[st - 1] === 0 && opps[0].draws[st - 1] === 0 && !c.ip && !!prevAgg && prevAgg.seat === opps[0].seat;
+    // Dec 11 (his words): we both stood pat from the 1st draw on and he bets into my checked queen or king badugi; the
+    // mix of fold now, call once, call down (patPatQK)
+    if (!r && patPatQK(c)) r = patPatDefend(c);
+    if (!r && (mem.vsPat === st || patBehind || patVsPat) && c.toCall > 0 && c.lvl === 1 && c.made && !c.drawing && !mem.snow && !(mem.crPlan === st)) {
       const m = vsPatMix(c);
       if (m.tier !== 'weak' && c.canRaise && R() < m.cr) r = act('raise', 'Check-raise with the ' + hn0(c) + ', planning to stand pat. ' + m.txt, m.tier === 'mid' ? 'balance' : 'check-raise');
       else if (m.tier === 'weak') {
@@ -8535,7 +8595,19 @@ window.TD = window.TD || {};
       // stand pat with checks to check-raise most of the time and leads the rest (MMG: with equal draws the action
       // checks to the last aggressor, "you can mix it up"; having made a badugi, check-raise and stand pat).
       const aggOpp = prev && c.N === 1 && prev.seat === c.opp.seat && c.oppsLast[0] === myLast;
-      if (c.made && !c.drawing && !c.ip && aggOpp && c.canRaise && !isCallingStation(game, c.opp) && R() < 0.7) {
+      // Dec 10 (his Badugi hand #73): we both stood pat and the player behind me was the last to raise. A player who
+      // stands pat there holds a badugi (jacks or better, he said) or a snow, not a draw, so how strong my badugi is
+      // decides the play: a rough queen or king is behind nearly every pat hand, and a check-raise neither builds a pot
+      // it wins nor denies equity (a pat hand has none to deny), so check and decide by the price when he bets; jacks
+      // down to eights check and mostly call (vsPatMix); sevens or better keep the check-raise mix.
+      if (c.made && !c.drawing && !c.ip && aggOpp && myLast === 0 && !c.opp.allIn) {
+        const m = vsPatMix(c), w = TD.RANK_WORD[c.hn.top].toLowerCase();
+        const why = 'We both stood pat, and ' + (c.opp.isHuman ? 'you were' : c.opp.name + ' was') + ' the last to bet or raise, so ' + (c.opp.isHuman ? 'you bet' : 'that player bets') + ' when checked to. A player who stands pat there holds a badugi or a snow, not a draw, so not every badugi is worth the same: what matters is how mine does against the pat badugis. ';
+        if (m.tier === 'weak') { p.bot.vsPat = c.st; return act('check', 'Check the ' + hn0(c) + ', planning to stand pat. ' + why + 'A ' + w + ' badugi is behind nearly every pat badugi and beats only snows: a check-raise would build a pot I mostly lose and denies no equity (a pat hand has none to deny). Check, then call or fold by the price, counting the bets still to come.', 'standard'); }
+        if (m.tier === 'mid') { p.bot.vsPat = c.st; return act('check', 'Check the ' + hn0(c) + ', planning to call and stand pat. ' + why + m.txt, 'standard'); }
+        if (c.canRaise && !isCallingStation(game, c.opp) && R() < 0.7) { p.bot.vsPat = c.st; return act('check', 'Check the ' + hn0(c) + ', planning to check-raise and stand pat. ' + why + m.txt + ' This check is a mix, about 70% of the time; the rest of the time I lead out.', 'check-raise'); }
+      }
+      if (c.made && !c.drawing && !c.ip && aggOpp && myLast > 0 && c.canRaise && !isCallingStation(game, c.opp) && R() < 0.7) {
         p.bot.crPlan = c.st;
         return act('check', 'Check the ' + hn0(c) + ' to check-raise, planning to stand pat. We both drew ' + myLast + ', and ' + (c.opp.isHuman ? 'you were' : c.opp.name + ' was') + ' the last to bet or raise, so the action checks to ' + (c.opp.isHuman ? 'you' : 'that player') + ', and the last aggressor bets often when checked to. Mastering Mixed Games: having made a badugi, check-raise and stand pat. This is a mix, about 70% of the time; the rest of the time I lead out.', 'check-raise');
       }
@@ -9090,7 +9162,7 @@ window.TD = window.TD || {};
   const money = (n) => (n < 0 ? '-$' : '$') + Math.abs(Math.round(n)).toLocaleString();
   const SUIT_KEYS = ['s', 'h', 'd', 'c'];
   // version shown at the bottom of Settings: raise it with every published update (live page and GitHub copy)
-  TD.VERSION = 152;
+  TD.VERSION = 154;
   // storage may be unavailable (sandboxed pages, private browsing, local files): never let it break the game
   const store = {
     get(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } },
