@@ -8112,6 +8112,26 @@ window.TD = window.TD || {};
     if (!game.actions.some((a) => a.street === 0 && a.seat === p.seat && a.type === 'raise' && a.level >= 3)) return false;
     return Math.max(...lvSortAscCards(p.hand).slice(0, 3).map(TD.rankOf)) > lv('6');
   }
+  // Dec 13 (his hand #11): heads-up, I raised before the first draw with a pat king badugi (not a smooth king, which
+  // breaks anyway), the opponent re-raised after me (the 4-bet), and he stood pat in front of me at the first draw
+  function pat0KingVsCap(game, p, opps, drewThis, top) {
+    if (opps.length !== 1 || p.draws.length || TD.handName(p.hand).cat !== 0 || lvDesc(p.hand)[0] !== lv(top || 'K') || smoothKing(p.hand)) return false;
+    const o = opps[0];
+    if (!(o.draws.length === 1 && o.draws[0] === 0) || !drewThis.includes(0)) return false;
+    const pre = game.actions.filter((a) => a.street === 0 && (a.type === 'raise' || a.type === 'bet'));
+    const mine = pre.filter((a) => a.seat === p.seat);
+    if (!mine.length) return false;
+    const lastMine = pre.lastIndexOf(mine[mine.length - 1]);
+    return pre.some((a, i) => i > lastMine && a.seat === o.seat && a.level >= 4);
+  }
+  function kingVsCapDraw(hand, d) {
+    const opts = TD.keepOptions(hand, d);
+    const topOf = (x) => Math.max(...x.keep.map(TD.rankOf));
+    const best = (n) => opts.filter((x) => x.n === n && x.keep.every((c) => hand.includes(c))).sort((a, b) => topOf(a) - topOf(b) || b.val - a.val)[0];
+    const one = best(1);
+    if (one && topOf(one) <= lv('7')) return one;
+    return best(2) || one || null;
+  }
   function planNextDraw(game, p, st) {
     const opps = opponentsOf(game, p);
     const ip = isIP(game, p, opps);
@@ -8172,6 +8192,38 @@ window.TD = window.TD || {};
       }
     }
     // a pat badugi I 3-bet or 4-bet predraw with nothing strong under it: stand pat, as planned when I raised
+    // Dec 13 (his Badugi hand #11): I 3-bet a pat king badugi, he 4-bet, I called, and he stood pat in front of me at the
+    // first draw. His words: "Vivienne made badugi is so weak, K-J-X-X, it only beats the snows in my range... the
+    // situation is so desperate that Vivienne should probably draw two cards at the 9-6 ... or draw 4 cards". A pat
+    // 4-bettor holds a made badugi (queens and better) far more often than a snow, so the king is close to drawing dead:
+    // break it. Over a seven-or-better three-card hand draw one (the seven draw is live against a pat hand, as above);
+    // otherwise draw two to the two lowest cards. Sims (tests/hand11_pat_king_vs_cap_pat.js): see notes, v155.
+    // Queen badugis are not broken here: they stand pat and play on with care (they beat the pat kings in his range).
+    if (k === 0 && pat0KingVsCap(game, p, opps, drewThis)) {
+      const kv = kingVsCapDraw(hand, d);
+      if (kv) {
+        mem.drawPlan = null;
+        return { discard: keepIdx(hand, kv.keep), reason: '1st draw: break the ' + hn.short + ' and ' + (kv.n === 1 ? 'draw one to ' + hstr(kv.keep) : 'draw two to ' + hstr(kv.keep)) + '. I 3-bet, ' + nameOf(opps[0]) + ' 4-bet and then stood pat: a 4-bettor who stands pat almost always holds a made badugi, a queen or better, and snows only rarely, so a king badugi only beats the snows. Standing pat would mean checking and folding later; ' + (kv.n === 1 ? 'the seven draw underneath is live against a pat hand (Greenstein\'s "paradox of Badugi") and gets a good price after the 1st draw.' : 'the three cards under it are too rough to draw one to, so two low cards with three draws to come give the best chance to make a hand that beats his, or a strong one-card draw that gets a good price after the 1st draw.'), tag: '' };
+      }
+    }
+    // the queen badugi in the same spot (his words: "she should probably pat behind on the first draw because she now beats
+    // the pat K badugi in my range, but she should still proceed cautiously, recognizing that her pat Q badugi has
+    // non-robust equity"): stand pat; the betting rules then check behind and call only at a good price
+    // Dec 13 (his pick "Break vs no pat kings"): when the 4-bettor's pat range holds no kings, the queen badugi beats
+    // nothing but snows there either, so it breaks like the king. A bot 4-bettor never stands pat with a king badugi after
+    // capping (sims: breaking won about half a big bet over patting against that range); against the human player,
+    // whose pat range includes kings, the queen stands pat (sims: about even with breaking when a quarter are kings).
+    if (k === 0 && cands.some((x) => x.n === 0) && patPlanned(game, p) && pat0KingVsCap(game, p, opps, drewThis, 'Q') && !opps[0].isHuman) {
+      const qv = kingVsCapDraw(hand, d);
+      if (qv) {
+        mem.drawPlan = null;
+        return { discard: keepIdx(hand, qv.keep), reason: '1st draw: break the ' + hn.short + ' and ' + (qv.n === 1 ? 'draw one to ' + hstr(qv.keep) : 'draw two to ' + hstr(qv.keep)) + '. I 3-bet, ' + nameOf(opps[0]) + ' 4-bet and then stood pat: that player stands pat after capping with jack or queen badugis and better, not with kings, so my queen badugi beats only the snows. ' + (qv.n === 1 ? 'The seven draw underneath is live against a pat hand (Greenstein\'s "paradox of Badugi").' : 'The three cards under it are too rough to draw one to, so two low cards with three draws to come give the best chance to make a hand that beats that pat hand.'), tag: '' };
+      }
+    }
+    if (k === 0 && cands.some((x) => x.n === 0) && patPlanned(game, p) && pat0KingVsCap(game, p, opps, drewThis, 'Q')) {
+      mem.drawPlan = null;
+      return { discard: [], reason: '1st draw: stand pat with ' + hn.short + '. I 3-bet, ' + nameOf(opps[0]) + ' 4-bet and then stood pat, so that range is mostly made badugis, a queen or better; my queen still beats the pat kings and snows in it, and the cards under it are too rough to break to. Its equity is not robust, so I go carefully from here: check behind after a check and call only at a good price.', tag: '' };
+    }
     if (patPlanned(game, p) && cands.some((x) => x.n === 0)) {
       mem.drawPlan = null;
       return { discard: [], reason: WHICH[k] + ' draw: stand pat with ' + hn.short + ', as planned when I re-raised before the first draw. With no strong three-card hand under it, breaking it would leave a rough three-card draw hardly better than the badugi itself.', tag: '' };
@@ -9162,7 +9214,7 @@ window.TD = window.TD || {};
   const money = (n) => (n < 0 ? '-$' : '$') + Math.abs(Math.round(n)).toLocaleString();
   const SUIT_KEYS = ['s', 'h', 'd', 'c'];
   // version shown at the bottom of Settings: raise it with every published update (live page and GitHub copy)
-  TD.VERSION = 154;
+  TD.VERSION = 156;
   // storage may be unavailable (sandboxed pages, private browsing, local files): never let it break the game
   const store = {
     get(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } },
