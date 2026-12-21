@@ -7212,8 +7212,23 @@ window.TD = window.TD || {};
   // both of us drew exactly one at every draw so far (k draws done)
   const allOnes = (p, o, k) => p.draws.length >= k && o.draws.length >= k && p.draws.slice(0, k).every((n) => n === 1) && o.draws.slice(0, k).every((n) => n === 1);
   const REDUCE_WHY = 'Against a late-position open the big blind 3-bets the smooth three-card eights and nines and bets them every street: a high top card over low cards can reduce to a smooth three-card hand or a smooth badugi along the way, which may be worth a value bet, and when it bricks on the last draw it is a bluff, so this line has bluffs and not only good three-card hands. The low cards also leave the opener\'s weakest hands, the rough seven and eight draws, unblocked.';
+  // Dec 21 (his words: "if 7-3-A and 7-2-A are in the opening range, and they are, then the bot should follow MMG advice
+  // and draw one"): Mastering Mixed Games opens the smooth sevens (7-3-A, 7-2-A; 7-3-2 here too) from the first seat as
+  // one-card draws (a bare 3-A is only a cutoff open), so a smooth seven the bot opens keeps the seven and draws one at
+  // the first draw, from any seat. Other three-card sevens, and smooth sevens that only call, keep their old plans.
+  const smoothSeven = (i) => !!i && i.kind === 'three' && !i.broken && i.t === lv('7') && i.s2 <= lv('3');
+  const firstRaise0 = (game) => game.actions.find((a) => a.street === 0 && (a.type === 'raise' || a.type === 'bet'));
+  // I opened it (the first raise before the draw is mine), or nobody has raised yet and I am not the big blind (so this
+  // decision is the open)
+  function opensSeven(game, p, i) {
+    if (!smoothSeven(i)) return false;
+    const r = firstRaise0(game);
+    return r ? r.seat === p.seat : game.posName(p.seat) !== 'BB';
+  }
+  const OPEN7_WHY = 'Mastering Mixed Games opens the smooth sevens (7-3-A, 7-2-A) from the first seat as one-card draws: a bare 3-A is only a cutoff open, so the seven is part of why the hand is worth opening.';
   function breaksFirst(game, p, i) {
     if (!i || i.kind !== 'three' || i.broken || !i.breakTo) return false;
+    if (opensSeven(game, p, i)) return false;
     const pos = game.posName(p.seat);
     if (i.t === lv('7') && i.s2 <= lv('4') && (pos === 'SB' || pos === 'BB')) {
       const r = game.actions.find((a) => a.street === 0 && (a.type === 'raise' || a.type === 'bet'));
@@ -7838,6 +7853,7 @@ window.TD = window.TD || {};
       const inR = rfi(i, pos), border = !inR && rfi(i, LOOSER[pos] || 'BTN');
       const steal = stealWiden(game, p, pos);
       if (c.limpers > 0) {
+        if (inR && smoothSeven(i)) { mem.keepTri = keyOf(i.keep); mem.keepTriWhy = 'as planned when I raised the limper. ' + OPEN7_WHY; return act('raise', 'Raise the limper with ' + d + ' (in the ' + pos + ' opening range; Greenstein), planning to keep the seven and draw one at the first draw.', 'isolate'); }
         if (inR && (i.kind !== 'two' || pos === 'BTN')) return act('raise', 'Raise the limper with ' + d + ' (in the ' + pos + ' opening range; Greenstein).', 'isolate');
         if (pos === 'SB' || pos === 'BTN') { if (i.kind === 'three' && i.t <= lv('8')) return act('call', 'Limp behind in position with ' + d + '.'); }
         return fold('Fold ' + d + ' — not good enough to come in behind a limper from the ' + pos + '.');
@@ -7846,6 +7862,10 @@ window.TD = window.TD || {};
         const why = pos === 'LJ' ? (i.kind === 'three' ? 'Mastering Mixed Games: from the first seat, three-card sixes or better plus the smooth sevens (7-3-A, 7-2-A).' : 'Mastering Mixed Games: queen badugis or better from the first seat.')
           : i.kind === 'two' ? 'Mastering Mixed Games: the cutoff adds 2-A and 3-A, the button and small blind add 4-A, 3-2 and 4-3.'
             : 'In the ' + pos + ' opening range (Mastering Mixed Games: from the hijack on, king badugis, all three-card sevens and smooth eights).';
+        if (smoothSeven(i)) {
+          mem.keepTri = keyOf(i.keep); mem.keepTriWhy = 'as planned when I opened. ' + OPEN7_WHY;
+          return act('raise', 'Open-raise from the ' + pos + ' with ' + d + ', planning to keep the seven and draw one at the first draw. ' + why + (pos === 'LJ' ? ' The book opens the smooth sevens as one-card draws.' : ''), LATE.includes(pos) ? 'steal' : '');
+        }
         return act('raise', 'Open-raise from the ' + pos + ' with ' + d + '. ' + why, LATE.includes(pos) ? 'steal' : '');
       }
       // Chase (Nov 23): Greenstein folds an unbreakable pat king badugi from the lojack; no "reduction" mix for it
@@ -8189,6 +8209,11 @@ window.TD = window.TD || {};
       if (pc) return { k: st, key: keyOf(pc.keep), altKey: null, keep: pc.keep, alt: null, n: 0, oppDraws: Object.fromEntries(opps.map((o) => [o.seat, o.draws.length])) };
     }
     let cands = badugiKeeps(game, p, TD.keepOptions(p.hand, 3 - st, p.discards));
+    // a three-card hand I already planned to draw one to at the first draw (an opened smooth seven, a 3-bet line)
+    if (st === 0 && p.bot.keepTri) {
+      const kt = cands.find((x) => x.n === 1 && keyOf(x.keep) === p.bot.keepTri);
+      if (kt) return { k: st, key: keyOf(kt.keep), altKey: null, keep: kt.keep, alt: null, n: 1, oppDraws: Object.fromEntries(opps.map((o) => [o.seat, o.draws.length])) };
+    }
     const fr = st === 0 ? firstDrawRough(cands, p.bot) : null;
     if (st === 0 && cands.some((x) => !roughTri(x))) cands = cands.filter((x) => !roughTri(x));
     const bk = fr || vsPatBreak(game, p, st, cands, opps) || patVsTwo(game, p, st, cands, opps) || bookKeep(st, cands, opps.some((o) => o.draws.length && o.draws[o.draws.length - 1] === 0));
@@ -9308,7 +9333,7 @@ window.TD = window.TD || {};
   const money = (n) => (n < 0 ? '-$' : '$') + Math.abs(Math.round(n)).toLocaleString();
   const SUIT_KEYS = ['s', 'h', 'd', 'c'];
   // version shown at the bottom of Settings: raise it with every published update (live page and GitHub copy)
-  TD.VERSION = 158;
+  TD.VERSION = 159;
   // storage may be unavailable (sandboxed pages, private browsing, local files): never let it break the game
   const store = {
     get(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } },
