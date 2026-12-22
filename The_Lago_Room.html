@@ -7210,6 +7210,10 @@ window.TD = window.TD || {};
   // 3-bet (every rough 3-bet line beat the old call-and-draw-two / fold by 0.3-0.45 big bet a hand, and one-card draws are
   // raised, never flat-called); they snow at the 1st draw a quarter of the time, otherwise draw one first and snow at the
   // 2nd draw (snowing at once did about 0.15 worse); valPerBrick: about 2 value bets per brick in this river line.
+  // Dec 22 (his words): the line is for the big blind out of position, so only against a CO or BTN open; against an SB
+  // open the big blind has position and this play does not apply ("the BB should have called predraw and drawn two
+  // cards"): smooth and rough eights and nines keep the pre-v157 play there.
+  const LATE3_OPEN = ['CO', 'BTN'];
   const LATE3 = { rough3: 1, snowNow: 0.25, snowLater: 1, valPerBrick: 2 }; // valPerBrick: measured, no longer used since v158 (bricks always bluff)
   const smoothNine = (i) => !!i && i.kind === 'three' && !i.broken && (i.t === lv('8') || i.t === lv('9')) && i.s2 <= lv('4');
   const roughNine = (i) => !!i && i.kind === 'three' && !i.broken && (i.t === lv('8') || i.t === lv('9')) && i.s2 >= lv('5');
@@ -7218,7 +7222,7 @@ window.TD = window.TD || {};
   function late3Line(game, p) {
     if (game.posName(p.seat) !== 'BB' || opponentsOf(game, p).length !== 1) return null;
     const pre = game.actions.filter((a) => a.street === 0 && (a.type === 'raise' || a.type === 'bet'));
-    if (pre.length < 2 || pre[1].seat !== p.seat || pre[0].seat === p.seat || !LATE.includes(game.posName(pre[0].seat))) return null;
+    if (pre.length < 2 || pre[1].seat !== p.seat || pre[0].seat === p.seat || !LATE3_OPEN.includes(game.posName(pre[0].seat))) return null;
     if (game.actions.some((a) => a.street === 0 && a.type === 'call' && a.seat !== p.seat && a.seat !== pre[0].seat)) return null;
     const i = infoOf(p.startHand && p.startHand.length === 4 ? p.startHand : p.hand);
     return smoothNine(i) ? 'smooth' : roughNine(i) ? 'rough' : null;
@@ -7227,7 +7231,12 @@ window.TD = window.TD || {};
   const late3Keep = (hand, cands) => { const topOf = (x) => Math.max(...x.keep.map(TD.rankOf)); return cands.filter((x) => x.n === 1 && x.keep.every((cc) => hand.includes(cc))).sort((a, b) => topOf(a) - topOf(b) || b.val - a.val)[0] || null; };
   // both of us drew exactly one at every draw so far (k draws done)
   const allOnes = (p, o, k) => p.draws.length >= k && o.draws.length >= k && p.draws.slice(0, k).every((n) => n === 1) && o.draws.slice(0, k).every((n) => n === 1);
-  const REDUCE_WHY = 'Against a late-position open the big blind 3-bets the smooth three-card eights and nines and bets them every street: a high top card over low cards can reduce to a smooth three-card hand or a smooth badugi along the way, which may be worth a value bet, and when it bricks on the last draw it is a bluff, so this line has bluffs and not only good three-card hands. The low cards also leave the opener\'s weakest hands, the rough seven and eight draws, unblocked.';
+  // Dec 22 (his hand: the line's plan was dropped when the opener drew two): the plan holds while I drew one at every draw
+  // and he drew one or more at every draw (drawing more than me puts me a card ahead, a stronger reason to keep betting).
+  // It ends when he stands pat. The river line (late3River) still needs us both to have drawn one each time.
+  const oneVsDrawer = (p, o, k) => p.draws.length >= k && o.draws.length >= k && p.draws.slice(0, k).every((n) => n === 1) && o.draws.slice(0, k).every((n) => n >= 1);
+  const drewText = (p, o, k) => allOnes(p, o, k) ? 'we have both drawn one each time' : 'I have drawn one each time while he has drawn more than one at least once';
+  const REDUCE_WHY = 'Against a cutoff or button open, where it is out of position for the whole hand, the big blind 3-bets the smooth three-card eights and nines and bets them every street: a high top card over low cards can reduce to a smooth three-card hand or a smooth badugi along the way, which may be worth a value bet, and when it bricks on the last draw it is a bluff, so this line has bluffs and not only good three-card hands. The low cards also leave the opener\'s weakest hands, the rough seven and eight draws, unblocked.';
   // Dec 21 (his words: "if 7-3-A and 7-2-A are in the opening range, and they are, then the bot should follow MMG advice
   // and draw one"): Mastering Mixed Games opens the smooth sevens (7-3-A, 7-2-A; 7-3-2 here too) from the first seat as
   // one-card draws (a bare 3-A is only a cutoff open), so a smooth seven the bot opens keeps the seven and draws one at
@@ -7929,11 +7938,11 @@ window.TD = window.TD || {};
       }
       // Dec 18 (his words, see LATE3): heads-up against a late open, smooth three-card eights and nines 3-bet and draw one;
       // rough ones 3-bet some of the time as snow candidates (the rest keep the old line: call and draw two, or fold)
-      if (pos === 'BB' && opts.canRaise && !multi && LATE.includes(op) && (smoothNine(i) || roughNine(i))) {
+      if (pos === 'BB' && opts.canRaise && !multi && LATE3_OPEN.includes(op) && (smoothNine(i) || roughNine(i))) {
         const dd = describe(Object.assign({}, i, { breakTo: null }));
         if (smoothNine(i)) {
           mem.keepTri = keyOf(i.keep);
-          mem.keepTriWhy = 'as planned when I 3-bet from the big blind: against a late open the smooth three-card eights and nines draw one and bet every street, since the draw can reduce to a smooth three-card hand or badugi.';
+          mem.keepTriWhy = 'as planned when I 3-bet from the big blind: against a cutoff or button open the smooth three-card eights and nines draw one and bet every street, since the draw can reduce to a smooth three-card hand or badugi.';
           return act('raise', '3-bet the ' + op + ' raise from the big blind with ' + dd + ', planning to draw one and bet every street. ' + REDUCE_WHY, 'value');
         }
         if (R() < LATE3.rough3) {
@@ -8231,7 +8240,7 @@ window.TD = window.TD || {};
     const opps = opponentsOf(game, p);
     const ip = isIP(game, p, opps);
     // Dec 18: the big blind's late-open 3-bet line keeps drawing one while we both draw one (same rule as decideDraw)
-    if (st >= 1 && opps.length === 1 && !p.bot.snow && TD.handName(p.hand).cat !== 0 && allOnes(p, opps[0], st) && late3Line(game, p)) {
+    if (st >= 1 && opps.length === 1 && !p.bot.snow && TD.handName(p.hand).cat !== 0 && oneVsDrawer(p, opps[0], st) && late3Line(game, p)) {
       const one = late3Keep(p.hand, badugiKeeps(game, p, TD.keepOptions(p.hand, 3 - st, p.discards)));
       if (one) return { k: st, key: keyOf(one.keep), altKey: null, keep: one.keep, alt: null, n: 1, oppDraws: Object.fromEntries(opps.map((o) => [o.seat, o.draws.length])) };
     }
@@ -8295,13 +8304,13 @@ window.TD = window.TD || {};
       }
       if (k === 1) mem.roughSnow = false;
     }
-    if (l3 && k >= 1 && hn.cat !== 0 && allOnes(p, opps[0], k) && !mem.snow) {
+    if (l3 && k >= 1 && hn.cat !== 0 && oneVsDrawer(p, opps[0], k) && !mem.snow) {
       const topOf = (x) => Math.max(...x.keep.map(TD.rankOf));
       const one = late3Keep(hand, cands);
       if (one) {
         mem.drawPlan = null;
         const red = !!p.startHand && topOf(one) < infoOf(p.startHand).t;
-        return { discard: keepIdx(hand, one.keep), reason: WHICH[k] + ' draw: draw one to ' + hstr(one.keep) + (red ? ', reduced from the hand I started with' : '') + '. I 3-bet from the big blind against a late open and we have both drawn one each time: I keep drawing one and betting, since the draw can still make a badugi or a smoother three-card hand, and a brick on the last draw is a river bluff.', tag: '' };
+        return { discard: keepIdx(hand, one.keep), reason: WHICH[k] + ' draw: draw one to ' + hstr(one.keep) + (red ? ', reduced from the hand I started with' : '') + '. I 3-bet from the big blind against a ' + game.posName(opps[0].seat) + ' open and ' + drewText(p, opps[0], k) + ': I keep drawing one and betting, since the draw can still make a badugi or a smoother three-card hand, and a brick on the last draw is a river bluff.', tag: '' };
       }
     }
     // start a snow: heads-up, in position, I have been betting, he is drawing two or more, and my hand is weak
@@ -8578,7 +8587,7 @@ window.TD = window.TD || {};
     }
     // Dec 18 (his words): the big blind's late-open 3-bet line bets every street while we both draw one
     const l3 = N === 1 ? late3Line(game, p) : null;
-    if (!r && l3 && dRem > 0 && !mem.snow && !made && c.toCall === 0 && allOnes(p, opps[0], st)) r = act('bet', 'Bet, ' + c.txt + '. I 3-bet from the big blind against a late open and we have both drawn one each time, so I keep betting every street, as I would with my best one-card draws: this line holds strong draws, hands that reduce to smooth three-card hands or badugis, and the misses that bluff the river.', 'value');
+    if (!r && l3 && dRem > 0 && !mem.snow && !made && c.toCall === 0 && oneVsDrawer(p, opps[0], st)) r = act('bet', 'Bet, ' + c.txt + '. I 3-bet from the big blind against a ' + game.posName(opps[0].seat) + ' open and ' + drewText(p, opps[0], st) + ', so I keep betting every street, as I would with my best one-card draws: this line holds strong draws, hands that reduce to smooth three-card hands or badugis, and the misses that bluff the river.', 'value');
     if (!r && l3 && st === 3) r = late3River(c);
     if (!r && dRem > 0 && !mem.snow && !mem.snowAborted) r = snowStart(c);
     if (!r && st === 3) r = river(c, fair);
@@ -9051,7 +9060,7 @@ window.TD = window.TD || {};
     const betEvery = [1, 2].every((s) => game.actions.some((a) => a.street === s && a.seat === p.seat && (a.type === 'bet' || a.type === 'raise')));
     if (!betEvery) return null;
     const t = hn.top, X = (c.pot + c.unit) / c.unit;
-    const line = 'I 3-bet from the big blind against a late open, we both drew one at every draw and I bet every street.';
+    const line = 'I 3-bet from the big blind against a cutoff or button open, we both drew one at every draw and I bet every street.';
     if (c.toCall === 0) {
       if (t <= lv('5')) return act('bet', 'Bet the ' + c.txt + ' for value. ' + line + ' A three-card five or better beats nearly every missed draw, so it bets, as a missed 3-2-A would; his weaker three-card hands bluff-catch against my bricked eights and nines.', 'value');
       if (t <= lv('7')) return act('check', (c.ip ? 'Check back ' : 'Check ') + 'the ' + c.txt + (c.ip ? '. ' : ', planning to call a bet as a bluff catcher. ') + line + ' A three-card six or seven beats his missed draws but gets called mostly by better hands, so it checks' + (c.ip ? '.' : ' and catches bluffs.'));
@@ -9375,7 +9384,7 @@ window.TD = window.TD || {};
   const money = (n) => (n < 0 ? '-$' : '$') + Math.abs(Math.round(n)).toLocaleString();
   const SUIT_KEYS = ['s', 'h', 'd', 'c'];
   // version shown at the bottom of Settings: raise it with every published update (live page and GitHub copy)
-  TD.VERSION = 161;
+  TD.VERSION = 162;
   // storage may be unavailable (sandboxed pages, private browsing, local files): never let it break the game
   const store = {
     get(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } },
