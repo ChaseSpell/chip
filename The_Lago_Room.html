@@ -4028,6 +4028,21 @@ window.TD = window.TD || {};
     return ' Before the river a bet builds the pot in case I win and denies equity (Janda): ' + buildTxt + denyTxt + '.';
   }
   function robustTag(b) { return b && b.deny > b.build ? 'denial' : 'robust'; }
+  // Dec 21 (his Badugi hand #45; the same in 2-7 and A-5, a pat J-T-8-5 checked behind keeping 32% against his whole range vs 31% against the hands
+  // that would call): his words "any time the bot decides to take the passive action instead of the aggressive action
+  // because the passive action has more equity, the difference in equity should be 5% or more. If the difference in
+  // equity between taking the aggressive action or the passive action is less than 5%, then have the bot take the
+  // aggressive action." Betting keeps the betting range linear to the nuts and lets the other player go wrong against it
+  // (call and then break the best hand, or fold it). So where a check comes from the bet-vs-check weighing before the
+  // river, bet when the check keeps less than 5 points more equity (E, whole range) than the bet keeps (Ec, callers).
+  const AGG_EDGE = 0.05;
+  // Dec 22 (his follow-up): "it only applies when in position, and only applies after the 1st draw (but not after the 2nd
+  // or 3rd draw leave those streets like it was)". So only the bot in position, in the betting round after the 1st draw.
+  function aggOverPassive(b, c) { return TD.AGG5 !== false && !!b && !!c && c.ip && c.st === 1 && b.E - b.Ec < AGG_EDGE; }
+  function linearTxt(b) {
+    const pc = (x) => Math.round(x * 100) + '%', d = Math.max(0, Math.round((b.E - b.Ec) * 100));
+    return ' Checking would keep ' + pc(b.E) + ' against the whole range, ' + (d < 1 ? 'about the same as' : 'only ' + d + ' point' + (d === 1 ? '' : 's') + ' more than') + ' the ' + pc(b.Ec) + ' I keep against the hands that would call a bet. In position after the 1st draw, a check needs an edge of 5 points or more to be worth giving up the bet: betting keeps my betting range linear, from the nuts down, and gives the other side chances to go wrong against it, like calling and then breaking the best hand, or folding it.';
+  }
 
   /* ---------------- predraw ---------------- */
   function describe(info) {
@@ -5375,7 +5390,7 @@ window.TD = window.TD || {};
     if (r.type === 'bet' && c.ip && c.toCall === 0 && c.N >= 2 && c.dRem >= 1 && c.myLast != null && c.myLast <= 2 &&
       c.oppsLast.every((n) => n >= c.myLast) && c.opps.some((q) => q.draws[st - 1] > c.myLast)) mem.autoBet = st;
     // before the river, say which of the two jobs a bet or raise does (Janda; Chase's robust-equity rule)
-    if (dRem > 0 && (r.type === 'bet' || r.type === 'raise') && ['value', 'semi-bluff', 'card-ahead', 'robust', 'denial'].includes(r.tag || 'value')) {
+    if (dRem > 0 && !r.noRobust && (r.type === 'bet' || r.type === 'raise') && ['value', 'semi-bluff', 'card-ahead', 'robust', 'denial'].includes(r.tag || 'value')) {
       const b = betEV(c);
       r = act(r.type, (r.reason || '').replace(/ for value/g, '').replace(' — equity edge over the field.', '.') + robustTxt(b, N), r.tag === 'card-ahead' ? 'card-ahead' : robustTag(b));
     }
@@ -6632,6 +6647,7 @@ window.TD = window.TD || {};
         const why = c.st < 3 ? 'Bet ' + (c.drawing ? 'with ' : '') + hnTxt + '.' : c.drawing ? 'Bet with ' + hnTxt + ' — equity edge over the field.' : 'Bet ' + hnTxt + ' for value.';
         return act('bet', why + (c.ip ? '' : ' (out of position only with a clear edge — notes: avoid marginal value bets OOP)') + (ncr > 0.1 ? noCheckRaiseNote(c.game) : ''), c.drawing ? 'semi-bluff' : 'value');
       }
+      if (c.st < 3) { const b = betEV(c); if (aggOverPassive(b, c)) { if (TD.__aggLog) TD.__aggLog(c.drawing ? 'lo-draw' : 'lo-pat', b, c); return { type: 'bet', reason: (c.drawing ? 'Bet with ' : 'Bet ') + hnTxt + '.' + linearTxt(b), tag: c.drawing ? 'semi-bluff' : 'value', noRobust: true }; } }
       return act('check', 'Check with ' + hnTxt + (c.ip ? '.' : ' — out of position, minimizing losses.'));
     }
     const raiseThr = c.st === 3 ? (c.N === 1 ? 0.74 : 0.62) : fair + (c.N === 1 ? 0.14 : 0.18);
@@ -7736,6 +7752,21 @@ window.TD = window.TD || {};
     return ' Before the river a bet builds the pot in case I win and denies equity (Janda): ' + buildTxt + denyTxt + '.';
   }
   function robustTag(b) { return b && b.deny > b.build ? 'denial' : 'robust'; }
+  // Dec 21 (his Badugi hand #45, a pat J-T-8-5 checked behind keeping 32% against his whole range vs 31% against the hands
+  // that would call): his words "any time the bot decides to take the passive action instead of the aggressive action
+  // because the passive action has more equity, the difference in equity should be 5% or more. If the difference in
+  // equity between taking the aggressive action or the passive action is less than 5%, then have the bot take the
+  // aggressive action." Betting keeps the betting range linear to the nuts and lets the other player go wrong against it
+  // (call and then break the best hand, or fold it). So where a check comes from the bet-vs-check weighing before the
+  // river, bet when the check keeps less than 5 points more equity (E, whole range) than the bet keeps (Ec, callers).
+  const AGG_EDGE = 0.05;
+  // Dec 22 (his follow-up): "it only applies when in position, and only applies after the 1st draw (but not after the 2nd
+  // or 3rd draw leave those streets like it was)". So only the bot in position, in the betting round after the 1st draw.
+  function aggOverPassive(b, c) { return TD.AGG5 !== false && !!b && !!c && c.ip && c.st === 1 && b.E - b.Ec < AGG_EDGE; }
+  function linearTxt(b) {
+    const pc = (x) => Math.round(x * 100) + '%', d = Math.max(0, Math.round((b.E - b.Ec) * 100));
+    return ' Checking would keep ' + pc(b.E) + ' against the whole range, ' + (d < 1 ? 'about the same as' : 'only ' + d + ' point' + (d === 1 ? '' : 's') + ' more than') + ' the ' + pc(b.Ec) + ' I keep against the hands that would call a bet. In position after the 1st draw, a check needs an edge of 5 points or more to be worth giving up the bet: betting keeps my betting range linear, from the nuts down, and gives the other side chances to go wrong against it, like calling and then breaking the best hand, or folding it.';
+  }
 
   /* ---------------- the user's tendencies (shrunk toward a prior; MoP) ---------------- */
   function shrunk(k, n, prior, weight) { return (k + prior * weight) / ((n || 0) + weight); }
@@ -8315,7 +8346,7 @@ window.TD = window.TD || {};
       }
     }
     if (k === 0 && cands.some((x) => x.n === 0) && patPlanned(game, p) && pat0KingVsCap(game, p, opps, drewThis, 'Q')) {
-      mem.drawPlan = null;
+      mem.drawPlan = null; mem.carefulQ = true;
       return { discard: [], reason: '1st draw: stand pat with ' + hn.short + '. I 3-bet, ' + nameOf(opps[0]) + ' 4-bet and then stood pat, so that range is mostly made badugis, a queen or better; my queen still beats the pat kings and snows in it, and the cards under it are too rough to break to. Its equity is not robust, so I go carefully from here: check behind after a check and call only at a good price.', tag: '' };
     }
     if (patPlanned(game, p) && cands.some((x) => x.n === 0)) {
@@ -8801,10 +8832,15 @@ window.TD = window.TD || {};
         const freeTxt = drewMore ? ' ' + (c.N === 1 ? 'My opponent drew' : 'Everyone else drew') + ' more cards than I did, so checking would give a free draw: a drawer who misses just checks behind a pat hand, so a check-raise would rarely get its chance.' : '';
         const b = betEV(c);
         if (R() < sig(b.gain / 0.05)) return act('bet', 'Bet the pat ' + c.txt + '.' + freeTxt + ' Greenstein: the pat hand keeps betting at each betting round; the drawing hand usually just calls until the last draw.', robustTag(b));
+        if (aggOverPassive(b, c) && !p.bot.carefulQ) { if (TD.__aggLog) TD.__aggLog('bd-pat', b, c); return act('bet', 'Bet the pat ' + c.txt + '.' + freeTxt + linearTxt(b), robustTag(b), true); }
         return act('check', 'Check the pat ' + c.txt + ' — not enough robust equity to bet: the hands that would call have me beaten too often, and few hands with equity would fold.' + robustTxt(b, c.N).replace(' a bet builds', ' a bet would build'));
       }
       if (vsPat) return act('check', 'Check, ' + c.txt + ' against a pat hand — the pat hand does the betting.');
-      if (fewer && betEV(c).gain > -0.03) return act('bet', 'Bet, ' + c.txt + ' — I draw fewer cards than ' + (c.N === 1 ? 'my opponent' : 'anyone else') + '. Greenstein: the one-card drawer bets until the others are drawing one too.', 'card-ahead');
+      // Dec 21 (the 5-point rule): where the bet-vs-check weighing alone says check, bet unless the check keeps 5 points more
+      // equity; the other conditions on these bets (the mix, checking to the raiser behind) stay as they were
+      const fewerTxt = ' — I draw fewer cards than ' + (c.N === 1 ? 'my opponent' : 'anyone else') + '. Greenstein: the one-card drawer bets until the others are drawing one too.';
+      if (fewer && betEV(c).gain > -0.03) return act('bet', 'Bet, ' + c.txt + fewerTxt, 'card-ahead');
+      if (fewer && aggOverPassive(betEV(c), c)) { if (TD.__aggLog) TD.__aggLog('bd-fewer', betEV(c), c); return act('bet', 'Bet, ' + c.txt + fewerTxt + linearTxt(betEV(c)), 'card-ahead', true); }
       // Chase (Nov 20): an unimproved two-card draw doesn't bet after the first draw, even with equal draws: its equity
       // (robust or not) is too thin against a player who may have made a decent three-card hand, and it would have to fold
       // to a raise (MMG: between the first and second draw, fold all unimproved two-card draws). Take the free card.
@@ -8814,7 +8850,13 @@ window.TD = window.TD || {};
       const equal = c.oppsLast.every((n) => n === myLast);
       if (equal && iWasAgg && c.ip && c.drawing && (robustDraw || c.E >= fair * 0.7)) return act('bet', 'Bet, ' + c.txt + ' — everyone drew ' + myLast + ' and it was checked to me, the last raiser. Mastering Mixed Games: with equal draws the action checks to the last aggressor, who bets; even behind a made badugi about half the time, the bet risks little against the pot and is pure value the rest of the time.', 'value');
       const aggBehind = prev && !iWasAgg && c.opps.some((o) => o.seat === prev.seat) && game.actOrder(prev.seat) > game.actOrder(p.seat);
-      if (!fewer && c.oppsLast.every((n) => n === c.nextDraw) && betEV(c).gain > 0.02 && (robustDraw || R() < 0.5) && (!aggBehind || R() < 0.35)) return act('bet', 'Bet, ' + c.txt + ' — we draw the same number, and I likely have the best incomplete. Greenstein: then whoever thinks they have the best incomplete takes over the betting.', 'value');
+      if (!fewer && c.oppsLast.every((n) => n === c.nextDraw)) {
+        const b = betEV(c), byGain = b.gain > 0.02, by5 = !byGain && aggOverPassive(b, c);
+        if ((byGain || by5) && (robustDraw || R() < 0.5) && (!aggBehind || R() < 0.35)) {
+          if (by5 && TD.__aggLog) TD.__aggLog('bd-equal', b, c);
+          return act('bet', 'Bet, ' + c.txt + ' — we draw the same number, and I likely have the best incomplete. Greenstein: then whoever thinks they have the best incomplete takes over the betting.' + (by5 ? linearTxt(b) : ''), 'value', by5);
+        }
+      }
       return act('check', 'Check, ' + c.txt + '.');
     }
     // facing a bet
@@ -9333,7 +9375,7 @@ window.TD = window.TD || {};
   const money = (n) => (n < 0 ? '-$' : '$') + Math.abs(Math.round(n)).toLocaleString();
   const SUIT_KEYS = ['s', 'h', 'd', 'c'];
   // version shown at the bottom of Settings: raise it with every published update (live page and GitHub copy)
-  TD.VERSION = 159;
+  TD.VERSION = 161;
   // storage may be unavailable (sandboxed pages, private browsing, local files): never let it break the game
   const store = {
     get(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } },
