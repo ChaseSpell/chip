@@ -7250,12 +7250,31 @@ window.TD = window.TD || {};
   const firstRaise0 = (game) => game.actions.find((a) => a.street === 0 && (a.type === 'raise' || a.type === 'bet'));
   // I opened it (the first raise before the draw is mine), or nobody has raised yet and I am not the big blind (so this
   // decision is the open)
+  // Dec 23 (his Badugi hand #99: BTN opened 7-6-5, Review said the AI would throw the seven and draw two to 6-5): MMG
+  // opens every three-card seven from the hijack on, so a three-card seven the bot opens from its seat's book range
+  // (smooth sevens from any seat, all sevens from the HJ on) keeps the seven and draws one at the first draw too.
+  const anySeven = (i) => !!i && i.kind === 'three' && !i.broken && i.t === lv('7');
+  const sevenInRange = (i, pos) => smoothSeven(i) || (anySeven(i) && pos !== 'LJ' && pos !== 'BB');
   function opensSeven(game, p, i) {
-    if (!smoothSeven(i)) return false;
+    const pos = game.posName(p.seat);
+    if (!sevenInRange(i, pos)) return false;
     const r = firstRaise0(game);
-    return r ? r.seat === p.seat : game.posName(p.seat) !== 'BB';
+    return r ? r.seat === p.seat : pos !== 'BB';
   }
   const OPEN7_WHY = 'Mastering Mixed Games opens the smooth sevens (7-3-A, 7-2-A) from the first seat as one-card draws: a bare 3-A is only a cutoff open, so the seven is part of why the hand is worth opening.';
+  // the two low cards under a three-card seven open by themselves from this seat (CO: 2-A, 3-A; BTN/SB: up to 4-A, 3-2, 4-3)
+  function underOpens(i, pos) {
+    const ls = lvDesc(i.keep);
+    if (pos === 'CO') return ls[1] <= lv('3') && ls[2] === lv('A');
+    if (pos === 'BTN' || pos === 'SB') return ls[1] <= lv('4');
+    return false;
+  }
+  function open7Why(i, pos) {
+    if (smoothSeven(i)) return OPEN7_WHY;
+    const under = hstr(lvSortAscCards(i.keep).slice(0, 2));
+    return 'Mastering Mixed Games opens every three-card seven from the hijack on, as a one-card draw: ' +
+      (underOpens(i, pos) ? 'the ' + under + ' under it would open from the ' + pos + ' by itself, but the book opens the seven draw too, so I play it as the one-card draw I opened.' : 'the ' + under + ' under it is not an open from the ' + pos + ' by itself, so the seven is the reason the hand is worth opening.');
+  }
   function breaksFirst(game, p, i) {
     if (!i || i.kind !== 'three' || i.broken || !i.breakTo) return false;
     if (opensSeven(game, p, i)) return false;
@@ -7862,8 +7881,9 @@ window.TD = window.TD || {};
     if ((r.type === 'call' || r.type === 'check') && opts.canRaise && i.kind === 'three' && !mem.snow && !mem.rastFlat) {
       if (!mem.drawTwoFirst && (mem.keepTri || i.t <= lv('6'))) {
         const lvl = game.betLevel, what = lvl <= 1 ? 'Raise' : lvl === 2 ? '3-bet' : lvl === 3 ? '4-bet' : 'Cap it';
+        // a plan with its own reason (an opened seven, an opener's 3-bet defence) keeps that reason; the raise is added to it
+        mem.keepTriWhy = mem.keepTri === keyOf(i.keep) && mem.keepTriWhy ? mem.keepTriWhy.replace(/^as planned when I [^.]*\./, 'as planned when I raised before the first draw.') : 'as planned when I raised before the first draw.';
         mem.keepTri = keyOf(i.keep);
-        mem.keepTriWhy = 'as planned when I raised before the first draw.';
         r = act('raise', what + ' with ' + describe(Object.assign({}, i, { breakTo: null })) + ', planning to draw one. ' + ONE_RAISE, 'value');
       } else {
         mem.keepTri = null; mem.keepTriWhy = null;
@@ -7898,7 +7918,7 @@ window.TD = window.TD || {};
       const inR = rfi(i, pos), border = !inR && rfi(i, LOOSER[pos] || 'BTN');
       const steal = stealWiden(game, p, pos);
       if (c.limpers > 0) {
-        if (inR && smoothSeven(i)) { mem.keepTri = keyOf(i.keep); mem.keepTriWhy = 'as planned when I raised the limper. ' + OPEN7_WHY; return act('raise', 'Raise the limper with ' + d + ' (in the ' + pos + ' opening range; Greenstein), planning to keep the seven and draw one at the first draw.', 'isolate'); }
+        if (inR && sevenInRange(i, pos)) { mem.keepTri = keyOf(i.keep); mem.keepTriWhy = 'as planned when I raised the limper. ' + open7Why(i, pos); return act('raise', 'Raise the limper with ' + d + ' (in the ' + pos + ' opening range; Greenstein), planning to keep the seven and draw one at the first draw.', 'isolate'); }
         if (inR && (i.kind !== 'two' || pos === 'BTN')) return act('raise', 'Raise the limper with ' + d + ' (in the ' + pos + ' opening range; Greenstein).', 'isolate');
         if (pos === 'SB' || pos === 'BTN') { if (i.kind === 'three' && i.t <= lv('8')) return act('call', 'Limp behind in position with ' + d + '.'); }
         return fold('Fold ' + d + ' — not good enough to come in behind a limper from the ' + pos + '.');
@@ -7907,8 +7927,8 @@ window.TD = window.TD || {};
         const why = pos === 'LJ' ? (i.kind === 'three' ? 'Mastering Mixed Games: from the first seat, three-card sixes or better plus the smooth sevens (7-3-A, 7-2-A).' : 'Mastering Mixed Games: queen badugis or better from the first seat.')
           : i.kind === 'two' ? 'Mastering Mixed Games: the cutoff adds 2-A and 3-A, the button and small blind add 4-A, 3-2 and 4-3.'
             : 'In the ' + pos + ' opening range (Mastering Mixed Games: from the hijack on, king badugis, all three-card sevens and smooth eights).';
-        if (smoothSeven(i)) {
-          mem.keepTri = keyOf(i.keep); mem.keepTriWhy = 'as planned when I opened. ' + OPEN7_WHY;
+        if (sevenInRange(i, pos)) {
+          mem.keepTri = keyOf(i.keep); mem.keepTriWhy = 'as planned when I opened. ' + open7Why(i, pos);
           return act('raise', 'Open-raise from the ' + pos + ' with ' + d + ', planning to keep the seven and draw one at the first draw. ' + why + (pos === 'LJ' ? ' The book opens the smooth sevens as one-card draws.' : ''), LATE.includes(pos) ? 'steal' : '');
         }
         return act('raise', 'Open-raise from the ' + pos + ' with ' + d + '. ' + why, LATE.includes(pos) ? 'steal' : '');
@@ -8042,6 +8062,13 @@ window.TD = window.TD || {};
       // range (3-2 about 38%, even 6-4 about 33%, needing about 14% at 6-to-1). In position it always continues:
       // acting last helps it realize that equity. Out of position the steals fold and only the best two-card
       // draws (3-2, 3-A, 2-A) call.
+      // Dec 23 (his hand #99): a three-card seven I opened from the button or small blind as a one-card draw stays one
+      // against the 3-bet (the predraw rule then reraises it, as every one-card draw is raised and reraised before the
+      // first draw); it is not read as the two-card hand under it
+      if (p.seat === c.opener && mem.keepTri && mem.keepTri === keyOf(i.keep) && opensSeven(game, p, i)) {
+        mem.keepTriWhy = 'as planned when I opened. ' + open7Why(i, pos) + ' Against a 3-bettor, whose range is mostly one-card draws and pat hands, throwing the seven would put me a card behind.';
+        return act('call', 'Call the 3-bet with ' + describe(Object.assign({}, i, { breakTo: null })) + ', planning to keep the seven and draw one at the first draw.');
+      }
       const two = i.kind === 'two' ? i : asTwo(i);
       // Chase (Nov 22, later): this rule is only for the player who opened; players yet to act (or the blinds) facing
       // the open and the 3-bet use their own ranges
@@ -8277,7 +8304,10 @@ window.TD = window.TD || {};
     let cands = badugiKeeps(game, p, TD.keepOptions(hand, d, p.discards));
     // a three-card hand that only called (or checked) before the first draw draws two now: every one-card draw it
     // plays is raised and reraised predraw, so the call and the draw agree (Nov 26, his hand #32)
+    let twoFirstNote = '';
     if (k === 0 && mem.drawTwoFirst && !mem.snow && !mem.keepTri && !mem.breakFirst && cands.some((x) => x.n >= 2)) {
+      // Dec 23 (his hand #99 Review read only "1st draw: draw 2 to 6-5."): say why the one-card draw is off the table
+      if (cands.some((x) => x.n === 1)) twoFirstNote = ' I only called before the first draw, so I draw two: every one-card draw I play is raised and reraised before the first draw, and a call plans a two-card draw.';
       cands = cands.filter((x) => x.n !== 1);
       // Nov 28 (hand #42 review): the call planned two cards to the low cards under the three-card hand, so the first draw
       // keeps to that plan rather than drawing three
@@ -8483,7 +8513,7 @@ window.TD = window.TD || {};
         ? ' Breaking the rough ' + hn.short + ': Greenstein — with a king (or queen) and three low cards, throw the high card; that incomplete beats other incompletes, while the high badugi loses to other badugis.'
         : ' Breaking the ' + hn.short + ' badugi (notes: rough badugis don\'t have robust equity).';
     } else if (choice.n >= 2 && k === 0 && cands.some((x) => x.n === 1)) reason += ' Building from the bottom up.';
-    return { discard: keepIdx(hand, choice.keep), reason: reason + noThreeNote, tag };
+    return { discard: keepIdx(hand, choice.keep), reason: reason + (choice.n >= 2 ? twoFirstNote : '') + noThreeNote, tag };
   }
 
   /* ---------------- betting after the draws ---------------- */
@@ -9389,7 +9419,7 @@ window.TD = window.TD || {};
   const money = (n) => (n < 0 ? '-$' : '$') + Math.abs(Math.round(n)).toLocaleString();
   const SUIT_KEYS = ['s', 'h', 'd', 'c'];
   // version shown at the bottom of Settings: raise it with every published update (live page and GitHub copy)
-  TD.VERSION = 163;
+  TD.VERSION = 164;
   // storage may be unavailable (sandboxed pages, private browsing, local files): never let it break the game
   const store = {
     get(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } },
@@ -11004,7 +11034,10 @@ window.TD = window.TD || {};
       let s = '<h4>' + title + '</h4><div class="rv-player coach">' + godNote;
       s += '<div class="coach-sum"><span class="vb agree">✓ ' + cnt.agree + ' same</span><span class="vb mixed">≈ ' + cnt.mixed + ' close / mixed</span><span class="vb differs">✗ ' + cnt.differs + ' different</span></div>';
       for (const n of notes) {
-        const vb = n.verdict === 'agree' ? '<span class="vb agree">✓ Same as AI</span>' : n.verdict === 'mixed' ? '<span class="vb mixed">≈ ' + (n.phase === 'draw' ? 'Close' : 'AI mixes') + '</span>' : '<span class="vb differs">✗ AI differs</span>';
+        // Dec 23 (his Badugi hand #99): the AI's draw rule chose one draw while its simulations liked his better. Say that
+        // plainly rather than give the rule's draw as the advice next to "your choice did better".
+        const simsFavorUser = n.phase === 'draw' && n.eqAI !== undefined && n.verdict !== 'agree' && n.eqUser > n.eqAI + 0.02;
+        const vb = n.verdict === 'agree' ? '<span class="vb agree">✓ Same as AI</span>' : n.verdict === 'mixed' ? '<span class="vb mixed">≈ ' + (n.phase === 'draw' ? (simsFavorUser ? 'Close · sims favor yours' : 'Close') : 'AI mixes') + '</span>' : '<span class="vb differs">✗ AI differs</span>';
         const pl = every && n.seat !== undefined ? h.players[n.seat] : null;
         const as = pl ? (pl.isHuman ? 'You' : escapeHTML(pl.name)) + ' (' + pl.pos + ')' : '';
         const bk = n.bluff ? '<span class="tagb ' + n.bluff + ' cn-bluff">' + (n.bluff === 'snow' ? 'Snow' : n.street === 3 ? 'Bluff' : 'Bluff · denial') + '</span>' : '';
@@ -11013,7 +11046,7 @@ window.TD = window.TD || {};
         body += '<div class="cn-line">You' + (pl && !pl.isHuman ? ' as ' + escapeHTML(pl.name) : '') + ': <b>' + escapeHTML(n.user) + '</b> &nbsp;·&nbsp; AI: <b>' + escapeHTML(n.ai) + '</b>' + (n.dist && n.verdict !== 'agree' ? ' <span class="muted">(' + escapeHTML(n.dist) + ')</span>' : '') + '</div>';
         // no simulated equity percentages here; only the comparison and exact arithmetic (the price of a call)
         if (n.phase === 'draw' && n.eqAI !== undefined && n.verdict !== 'agree') {
-          body += '<div class="cn-line muted">' + (n.eqUser > n.eqAI + 0.02 ? 'In the AI\'s simulations your choice did better than its own.' : n.eqUser >= n.eqAI - 0.02 ? 'In the AI\'s simulations the two choices did about equally well.' : 'In the AI\'s simulations its choice did clearly better than yours.') + '</div>';
+          body += '<div class="cn-line muted">' + (simsFavorUser ? 'In the AI\'s simulations your choice did better than the draw its rule picks. The rule and the simulations point different ways here, so this is a close spot, not a mistake.' : n.eqUser >= n.eqAI - 0.02 ? 'In the AI\'s simulations the two choices did about equally well.' : 'In the AI\'s simulations its choice did clearly better than yours.') + '</div>';
         }
         if (n.phase === 'bet' && n.toCall && n.potOdds && n.verdict !== 'agree') {
           const pot = n.toCall / n.potOdds - n.toCall;
@@ -11023,7 +11056,7 @@ window.TD = window.TD || {};
         if (n.flatPat) body += '<div class="cn-why cn-flatpatwhy">' + escapeHTML(n.flatPat) + '</div>';
         if (n.verdict === 'agree') body += '<div class="cn-why muted">' + escapeHTML(n.why) + '</div>';
         else {
-          body += '<div class="cn-why"><b>Why the AI would ' + escapeHTML(n.ai) + ':</b> ' + escapeHTML(n.why) + '</div>';
+          body += '<div class="cn-why"><b>' + (simsFavorUser ? 'The AI\'s rule here would ' : 'Why the AI would ') + escapeHTML(n.ai) + ':</b> ' + escapeHTML(n.why) + '</div>';
           if (n.userWhy) body += '<div class="cn-why muted"><b>When the AI does ' + escapeHTML(n.user) + ' here:</b> ' + escapeHTML(n.userWhy) + '</div>';
           if (n.altWhy) body += '<div class="cn-why muted"><b>When the AI does ' + escapeHTML(n.alt) + ' here:</b> ' + escapeHTML(n.altWhy) + '</div>';
         }
