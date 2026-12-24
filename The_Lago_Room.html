@@ -7213,8 +7213,13 @@ window.TD = window.TD || {};
   // Dec 22 (his words): the line is for the big blind out of position, so only against a CO or BTN open; against an SB
   // open the big blind has position and this play does not apply ("the BB should have called predraw and drawn two
   // cards"): smooth and rough eights and nines keep the pre-v157 play there.
+  // Dec 23: how often the bots start a snow, against the old rates (snows now bet every river, so fewer start; set by
+  // tests/badugi_snow_share_sim.js to bring the river snow share of pat bets to the GTO share 1/(X+1))
+  const SNOW_START_F = 0.25;
   const LATE3_OPEN = ['CO', 'BTN'];
-  const LATE3 = { rough3: 1, snowNow: 0.25, snowLater: 1, valPerBrick: 2 }; // valPerBrick: measured, no longer used since v158 (bricks always bluff)
+  // Dec 23: snowNow 0.25 -> 0.1 and snowLater 1 -> 0.4 so the river snow share of pat bets stays near the GTO share now that
+  // every snow bets the river (tests/badugi_snow_share_sim.js); rough hands that don't snow draw one and bluff the bricks
+  const LATE3 = { rough3: 1, snowNow: 0.1, snowLater: 0.4, valPerBrick: 2 }; // valPerBrick: measured, no longer used since v158 (bricks always bluff)
   const smoothNine = (i) => !!i && i.kind === 'three' && !i.broken && (i.t === lv('8') || i.t === lv('9')) && i.s2 <= lv('4');
   const roughNine = (i) => !!i && i.kind === 'three' && !i.broken && (i.t === lv('8') || i.t === lv('9')) && i.s2 >= lv('5');
   // the line, read from the hand itself (so Review agrees): I am the big blind, a late-position player opened, I 3-bet it
@@ -8320,7 +8325,7 @@ window.TD = window.TD || {};
       const agg = lastAgg(game, game.street);
       const iAgg = agg && agg.seat === p.seat;
       const weak = cands[0].keep.length <= 2 || (cands[0].n >= 1 && Math.max(...cands[0].keep.map(TD.rankOf)) >= lv('9'));
-      if (iAgg && oDraw !== null && oDraw >= 2 && weak && seenLow(p) >= 2 && R() < 0.15 * Math.min(1.6, 1 + 0.15 * (seenLow(p) - 2))) {
+      if (iAgg && oDraw !== null && oDraw >= 2 && weak && seenLow(p) >= 2 && R() < 0.15 * SNOW_START_F * Math.min(1.6, 1 + 0.15 * (seenLow(p) - 2))) {
         mem.snow = true; mem.snowSince = k + 1;
         return { discard: [], reason: 'Snow: stand pat with ' + hstr(hand) + '. Heads-up in position, ' + nameOf(o) + ' drew ' + oDraw + ' and I have been betting; I hold or threw ' + seenTxt(p) + ' he needs, so a pat hand is believable and his draw is harder. Mastering Mixed Games: pat the second draw so the snow tells a story.', tag: 'snow' };
       }
@@ -8552,10 +8557,10 @@ window.TD = window.TD || {};
     // the snow: keep betting; give up to a raise on the river
     if (mem.snow) {
       const vsDrawers = st === 3 && c.opps.every((o) => o.draws[2] > 0);
+      // Dec 23 (his hand #84): a snow bets the river every time. It wins only when everyone folds, so a check gives up the
+      // pot; the bluff balance comes from how often the bots start a snow (SNOW_START_F), not from giving up on the end.
       if (c.toCall === 0 && vsDrawers) {
-        const q = snowGo(c);
-        r = R() < q ? act('bet', 'Bet the snow (' + hstr(hand) + '). ' + snowGoTxt(c, q) + ', and this is one of those times.', 'snow')
-          : act('check', 'Give up the snow (' + hstr(hand) + ') this time. ' + snowGoTxt(c, q) + '; the rest of the time it checks.', 'balance');
+        r = act('bet', 'Bet the snow (' + hstr(hand) + '). ' + snowRiverTxt(c), 'snow');
       } else if (c.toCall === 0) r = act('bet', 'Bet the snow (' + hstr(hand) + ').', 'snow');
       else if (st === 3 && c.iBet) r = act('fold', 'Fold — the snow got raised on the river.', 'snow');
       else if (st === 3) r = act('fold', 'Snow: fold to the river bet. A snow has no showdown value, and facing a bet (not a raise) the river needs no MDF defense.', 'snow');
@@ -8628,7 +8633,7 @@ window.TD = window.TD || {};
     const raiseIt = c.toCall > 0 && c.lvl === 1 && c.canRaise;
     const betIt = c.toCall === 0 && c.st === 1 && c.ip && prev && prev.seat === p.seat;
     if (!raiseIt && !betIt) return null;
-    let f = (c.ip ? 0.1 : 0.22) * (c.N === 2 ? 0.7 : 1) * (betIt ? 0.6 : 1) * Math.min(1.6, 1 + 0.15 * (seenLow(p, lv('5')) - 2));
+    let f = SNOW_START_F * (c.ip ? 0.1 : 0.22) * (c.N === 2 ? 0.7 : 1) * (betIt ? 0.6 : 1) * Math.min(1.6, 1 + 0.15 * (seenLow(p, lv('5')) - 2));
     if (R() >= f) return null;
     p.bot.snow = true; p.bot.snowSince = c.st + 1;
     const others = c.opps.map((o) => nameOf(o) + ' drew ' + o.draws[c.st - 1]).join(', ');
@@ -8928,9 +8933,11 @@ window.TD = window.TD || {};
   // the GTO ratio allows: 1 bluff per X value bets, X = the odds the bet gives him. Measured on the bots' own river play
   // (Dec 1, 2,200 hands), a line that stood pat on the last draw holds about 3.5 value bets per snow, and the snows bet
   // every time: 22% of those river bets, twice the GTO share of about 11%, while the drawers folded 84% of the time.
-  const VALUE_PER_SNOW = 3.5;
-  const snowGo = (c) => clamp(VALUE_PER_SNOW / ((c.pot + c.unit) / c.unit), 0, 1);
-  const snowGoTxt = (c, q) => { const X = (c.pot + c.unit) / c.unit; return 'Bluff at GTO frequency so the opponent is indifferent to bluff-catching: at ' + X.toFixed(1) + '-to-1, 1 bluff per ' + X.toFixed(1) + ' value bets. My pat line holds about ' + VALUE_PER_SNOW + ' value hands per snow, so a snow bets the river about ' + Math.round(q * 100) + '% of the time'; };
+  // Dec 23 (his hand #84; his words: "a snow must always bet the river because winning without showdown is the only way
+  // for a snow to win"): every snow bets the river when checked to or first to act (it folds to a bet). Until v162 a snow
+  // bet the river only 3.5/X of the time to keep 1 bluff per X value bets; now the ratio is kept by starting fewer snows
+  // (SNOW_START_F scales the snow starts in the draw and in snowStart; the late-open rough snows use lower LATE3 rates).
+  const snowRiverTxt = (c) => { const X = (c.pot + c.unit) / c.unit; return 'A snow can win only if everyone folds, so it bets the river every time: a check gives up the pot. The bet risks 1 big bet to win ' + X.toFixed(1) + ', so it needs a fold only about 1 time in ' + (X + 1).toFixed(1) + '. The bluff balance (about 1 snow per ' + X.toFixed(1) + ' value hands in my pat range at these odds) comes from how often I start a snow, not from giving up on the end.'; };
   // how often a player who stood pat on the last draw and bet the river is snowing (Chase, Nov 22). Standing pat
   // from the first draw is the strongest story: a tight opener does it with a snow maybe 3% of the time. A snow that
   // starts at the second draw (the Mastering Mixed Games way) is more common, more so from a late seat.
@@ -9164,8 +9171,6 @@ window.TD = window.TD || {};
         const X = (c.pot + c.unit) / c.unit, drew = c.opp.draws[2] === 1 ? 'drew one' : 'drew ' + c.opp.draws[2];
         const snow = 'I stood pat with ' + hstr(p.hand) + ' (' + hn.long.toLowerCase() + '), so this is a snow: checked down it loses to almost every hand he can have, his missed draws included, so all its value is in the bet.';
         if (isCallingStation(game, c.opp)) return act('check', (c.ip ? 'Check back. ' : 'Check. ') + snow + ' But a snow works only when he folds, and this player calls too often, so I give up the pot.');
-        const q = snowGo(c);
-        if (R() >= q) return act('check', (c.ip ? 'Check back. ' : 'Check. ') + snow + ' ' + snowGoTxt(c, q) + '; the rest of the time it checks.', 'balance');
         return act('bet', 'He ' + drew + (c.ip ? ' and checked: bet. ' : ' and I act first: bet. ') + snow + ' Badugi players respect a pat hand, and ' + (c.ip ? 'his check after drawing is mostly missed draws, which fold to a bet' : 'his missed draws fold to a bet') + '. The bet risks 1 big bet to win ' + X.toFixed(1) + ', so it needs him to fold only about 1 time in ' + (X + 1).toFixed(1) + '.', 'snow');
       }
       if (c.N === 1 && triBet > 0 && !c.ip && c.opp.draws[2] > 0) return act('check', 'Check the ' + c.txt + ', planning to call a bet as a bluff catcher. Notes: strong three-card hands mix value bets and checks here; after checking they do most of the bluff-catching, since this hand beats every missed draw that bluffs.');
@@ -9384,7 +9389,7 @@ window.TD = window.TD || {};
   const money = (n) => (n < 0 ? '-$' : '$') + Math.abs(Math.round(n)).toLocaleString();
   const SUIT_KEYS = ['s', 'h', 'd', 'c'];
   // version shown at the bottom of Settings: raise it with every published update (live page and GitHub copy)
-  TD.VERSION = 162;
+  TD.VERSION = 163;
   // storage may be unavailable (sandboxed pages, private browsing, local files): never let it break the game
   const store = {
     get(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } },
