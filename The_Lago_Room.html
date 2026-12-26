@@ -6152,7 +6152,7 @@ window.TD = window.TD || {};
   // for example a hand like a King low ... in the hopes we get the opponent to bet-fold something like a Jack low or Ten
   // low". King lows (and 2-7 ace-high) count fully, pairs half. 1 bluff per X value check-raises, X = the odds he gets to
   // call the check-raise; the value check-raises are the sevens and eights my last draw could make, at their rates.
-  const OOP_CR_BLUFF_CAL = A5 ? 0.75 : 1.75;
+  const OOP_CR_BLUFF_CAL = A5 ? 1.2 : 1.1;
   const crBluffW = (h5, h) => (h.cat === 0 ? (h.top >= 13 ? 1 : 0) : bluffable(h5, h) ? 0.5 : 0);
   function oopCrBluff(c, lab) {
     const { game, p, hn } = c;
@@ -6162,8 +6162,8 @@ window.TD = window.TD || {};
     const X = (c.pot + 2 * c.unit) / c.unit;
     const mix = drawMix(p, (h5, h) => [h.cat === 0 ? (t27of(h.top) <= 7 ? OOP_CR.seven : t27of(h.top) === 8 ? OOP_CR.eight : 0) : 0, crBluffW(h5, h)]);
     // (Dec 25) read from this hand's own draw, the ratio left the check-raise bluffs a little short of the balanced share
-    // (river audit, Dec 25 runs pooled, about 450 value check-raises and 45 bluffs per game: per unit of this factor, 2-7
-    // bluffs ran 0.078 per value check-raise and A-5 0.176, against about 0.136 for a balanced 12%), so 2-7 x1.75, A-5 x0.75
+    // (Dec 26, tests/river_audit/crnode.js, the spot dealt about 1,300 times per game with each answer replayed: at x1.75 /
+    // x0.75 the bluffs were 16.5% of 2-7 check-raises and 7.7% of A-5's, against a balanced 11-12%), so 2-7 x1.1, A-5 x1.2
     let f = clamp(OOP_CR_BLUFF_CAL * ratioFreq(mix.value, mix.air, X) * w, 0, 1);
     if (c.opp.isHuman) f = clamp(f * clamp(1 + (userPosterior(game).riverFold - 0.35) * 3.5, 0.25, 2.5), 0, 1);
     const kind = hn.cat === 0 ? mk(hn.long) + ' can win if it gets checked down, but it loses to every value bet he makes, so as a check-raise it can get a jack or ten low to fold.' : 'A pair has little showdown value, so it is a check-raise bluff candidate too, though a king low is a better one.';
@@ -9650,7 +9650,7 @@ window.TD = window.TD || {};
   const money = (n) => (n < 0 ? '-$' : '$') + Math.abs(Math.round(n)).toLocaleString();
   const SUIT_KEYS = ['s', 'h', 'd', 'c'];
   // version shown at the bottom of Settings: raise it with every published update (live page and GitHub copy)
-  TD.VERSION = 169;
+  TD.VERSION = 170;
   // storage may be unavailable (sandboxed pages, private browsing, local files): never let it break the game
   const store = {
     get(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } },
