@@ -4529,6 +4529,53 @@ window.TD = window.TD || {};
     const keep = TD.policyKeep(hand, 1);
     return keep.length === 4 && Math.max(...keep.map(TD.rankOf)) <= 7;
   }
+  // Dec 30 (his 2-7 hand #81: the BB snowed 8-6-5-2-2 at the last draw against his two-card draw; his words: "drawing
+  // has too much equity. The potential draw is 8652 which is too good of a draw to give up especially considering my
+  // range was not particularly strong and I also drew on the 2nd draw"). Cause: the snow quota (V/X of my range, x1.5
+  // out of position) asked for more snows than my range held unmade hands, so every draw that wasn't great snowed.
+  // A snow trades the draw's equity for a bluff that, against a range defending near MDF, is worth about what checking
+  // a hand with no equity is worth, so good draws keep drawing. Sims (tests/last_draw_snow_ev_sim.js, six bots, same
+  // deal played both ways, ~4,200 deals per game): 2-7 one-card eight draws lost 1.14 big bets by snowing (se 0.26,
+  // n 257), nines/tens/two-card draws gained about +0.6 to +0.8 (se 0.55-0.7); A-5 seven draws lost 0.84 (se 0.35,
+  // n 123), eight draws even (-0.08, se 0.64). So a one-card draw to an eight or better (A-5 a seven or better, one rank
+  // lower in levels) never snows at the last draw; when too few weaker hands are left, fewer snow than the quota asks.
+  function goodDraw(hand) {
+    if (TD.policyDrawCount(hand, 1) !== 1) return false;
+    const keep = TD.policyKeep(hand, 1);
+    return keep.length === 4 && Math.max(...keep.map(TD.rankOf)) <= 8;
+  }
+  const snowable = (hand) => !goodDraw(hand);
+  // Dec 31: weak hands that may snow at the 2nd draw (two draws left): no one-card draw to an eight or better, and a
+  // draw value no better than a smooth two-card eight draw (8-6-3: 0.236; 7-3-2: 0.278 keeps drawing). Pairs and trips
+  // of cards he needs are judged by the same draw value.
+  const SNOW2_MAX = 0.26;
+  // How often, by seat and predraw role, set from river audits (tests/river_audit/spots.js, Dec 31, 2,000-4,000 hands
+  // per setting, target: snows as about 12-13% of heads-up pat river bets into a drawer, B/(P+2B)). A uniform rate left
+  // the nodes far apart: ranges that hold many weak hands at the 2nd draw (the BB caller, the A-5 button's three-card
+  // steals) overshot (2-7 BB caller 28-29%, A-5 button 43-45%) while strong ranges (LJ/HJ opens, the SB caller in A-5)
+  // stayed short even snowing every weak hand. 3-bettors hold almost no weak hands at the 2nd draw, so they stay short.
+  const SNOW2_P = A5 ? { LJ: 1, HJ: 1, CO: 0.5, BTN: 0.1, SBopen: 0.15, SBcall: 1, BBcall: 0.44, def: 0.5 }
+    : { LJ: 0.3, HJ: 0.3, CO: 0.2, BTN: 0.2, SBopen: 0.35, SBcall: 0.5, BBcall: 0.08, def: 0.3 };
+  function snow2Rate(game, p) {
+    const pos = game.posName(p.seat);
+    const acts = game.actions.filter((a) => a.street === 0 && a.type !== 'post');
+    let raised = false, role = '';
+    for (const a of acts) {
+      if (a.seat === p.seat && !role) role = a.type === 'raise' || a.type === 'bet' ? (raised ? '3b' : 'open') : a.type === 'call' || a.type === 'check' ? 'call' : '';
+      if (a.type === 'raise' || a.type === 'bet') raised = true;
+    }
+    if (role === 'open' && SNOW2_P[pos] !== undefined) return SNOW2_P[pos];
+    if (pos === 'SB' && role === 'open') return SNOW2_P.SBopen;
+    if (pos === 'SB' && role === 'call') return SNOW2_P.SBcall;
+    if (pos === 'BB' && role === 'call') return SNOW2_P.BBcall;
+    return SNOW2_P.def;
+  }
+  function snow2Cand(hand) {
+    if (TD.isMadeLow(hand) && TD.policyDrawCount(hand, 2) === 0) return false; // a pat hand plays as itself
+    const n = TD.policyDrawCount(hand, 2), keep = TD.policyKeep(hand, 2);
+    if (n === 1 && Math.max(...keep.map(TD.rankOf)) <= 8) return false;
+    return TD.strengthNow(hand, 2) <= SNOW2_MAX;
+  }
   function snowBudget(game, p, hand) {
     const key = 'sb' + p.seat;
     let base = EQ_CACHE && EQ_CACHE[key];
@@ -4542,7 +4589,7 @@ window.TD = window.TD || {};
         if (it >= 60 && performance.now() - t0 > budget) break;
         pool.reset(); const h = sampleOpponent(mm, pool); n++;
         if (TD.isMadeLow(h) && TD.policyDrawCount(h, 1) === 0) V++;
-        else if (!greatDraw(h)) J.push(TD.strengthNow(h, 1)); // a great draw never snows, so it fills no snow slot
+        else if (snowable(h)) J.push(TD.strengthNow(h, 1)); // a good draw never snows, so it fills no snow slot
       }
       const X = (game.pot() + game.stakes.big) / game.stakes.big;
       base = { V: V / n, J: J.map((x) => x).sort((a, b) => a - b), n, X };
@@ -4561,9 +4608,15 @@ window.TD = window.TD || {};
     const me = TD.strengthNow(hand, 1);
     let below = 0, eq = 0;
     for (const x of base.J) { if (x < me - 0.004) below++; else if (x <= me + 0.004) eq++; }
-    const q = clamp((need - below) / Math.max(1, eq), 0, 1);
-    const txt = 'he will get about ' + base.X.toFixed(1) + '-to-1 on a river bet, so my pat range should hold 1 snow for every ' + base.X.toFixed(1) + ' real pat hands. About ' + Math.round(100 * base.V) + '% of my range stands pat with a made hand, so the weakest ' + Math.round(100 * need / base.n) + '% of it (the worst of my unmade hands) snows' + (q <= 0 ? '; this draw is better than those' : q >= 1 ? ', and this hand is among them' : ', and this hand is on the edge (snows ' + Math.round(100 * q) + '% of the time)') + '.';
-    return { q, txt };
+    const ok = snowable(hand);
+    const q = ok ? clamp((need - below) / Math.max(1, eq), 0, 1) : 0;
+    const short = need > base.J.length; // fewer weak draws than snows called for: all of them snow, and no more
+    const pct = (x) => Math.round(100 * x / base.n) + '%';
+    let txt = 'he will get about ' + base.X.toFixed(1) + '-to-1 on a river bet, so my pat range should hold 1 snow for every ' + base.X.toFixed(1) + ' real pat hands. About ' + Math.round(100 * base.V) + '% of my range stands pat with a made hand, so ' + pct(need) + ' of it should snow';
+    if (short) txt += ', but only ' + pct(base.J.length) + ' of it is a draw weak enough to give up (a one-card draw to an eight or better keeps too much equity to trade for a bluff), so only those snow';
+    else txt += ': the weakest of my unmade hands';
+    txt += !ok ? '. ' + hstr(TD.policyKeep(hand, 1)) + ' is too good a draw to give up, so I draw.' : q >= 1 ? ', and this hand is among them.' : q <= 0 ? '; this draw is better than those.' : ', and this hand is on the edge (snows ' + Math.round(100 * q) + '% of the time).';
+    return { q, txt, ok };
   }
   function decideDraw(game, p) {
     const k = game.drawRound, d = 3 - k;
@@ -4582,14 +4635,22 @@ window.TD = window.TD || {};
     // Dec 1 (snow balance): heads-up on the last draw, the snows are set so my pat range holds 1 snow for every X real
     // pat hands, X being the odds he will get on a river bet. Every snow bets the river.
     // Dec 2: a great draw never snows at the last draw, even one that started a snow earlier: draw to it
-    if (k === 2 && mem.snow && greatDraw(hand)) {
+    if (k === 2 && mem.snow && !snowable(hand)) {
       mem.snow = false; mem.snowAborted = true;
       const keep = TD.policyKeep(hand, 1);
-      return { discard: keepIdx(hand, keep), reason: 'Snow given up at the last draw: ' + hstr(keep) + ' is a great one-card draw, so I draw to it rather than stand pat with ' + hstr(hand) + '.', tag: 'snow' };
+      return { discard: keepIdx(hand, keep), reason: 'Snow given up at the last draw: ' + hstr(keep) + ' is ' + (greatDraw(hand) ? 'a great one-card draw' : 'a one-card draw to an eight, too good a draw to give up') + ', so I draw to it rather than stand pat with ' + hstr(hand) + '.', tag: 'snow' };
     }
     if (k === 2 && opps.length === 1 && !isCallingStation(game, opps[0])) {
-      const junk = (mem.snow || !TD.isMadeLow(hand)) && !greatDraw(hand);
-      if (junk) {
+      // Dec 31 (his ask to bring river snows back near the balanced share): a no-pair hand that draws at the last draw
+      // (K-9-5-4-3 drawing to 9-5-4-3) is a busted draw like a paired one. The snow quota already counted these hands
+      // among my unmade ones (snowBudget's J), but only paired and straight hands could snow, so the quota read as
+      // filled while few snows happened (sims: about 1 weak draw in 4 snowed at the last draw).
+      const junk = (mem.snow || !TD.isMadeLow(hand) || TD.policyDrawCount(hand, 1) > 0) && snowable(hand);
+      // Dec 31 (his pick "Snow earlier"): a snow begun before the last draw (stood pat at the 1st or 2nd draw, or bet or
+      // raised after the 2nd planning to stand pat) is kept here rather than re-decided by the quota: its balance is set
+      // where it starts. The SS2 rules below still end it if he stands pat in front of it.
+      const earlySnow = mem.snow && (mem.snowSince || 3) < 3;
+      if (junk && !earlySnow) {
         const sb = snowBudget(game, p, hand);
         if (mem.snowLast === undefined) mem.snowLast = R() < sb.q;
         const head = 'Heads-up, last draw: ' + sb.txt;
@@ -4637,6 +4698,23 @@ window.TD = window.TD || {};
       if (pr >= 3 && pr <= 8 && !isCallingStation(game, opps[0]) && R() < 0.35 * SNOW_F) {
         mem.snow = true; mem.snowSince = 2;
         return { discard: [], reason: 'Snow: stand pat with ' + hstr(hand) + '. MMG: we both drew two and checked it through, so he didn\'t improve; I paired ' + RPL[pr].toLowerCase() + ' he needs. Standing pat now looks like two good cards — I would have tried to check-raise a pat hand.', tag: 'snow' };
+      }
+    }
+    // Dec 31 (his pick "Snow earlier", after v171 kept one-card eight draws drawing at the last draw): by the last draw
+    // heads-up, only about 5% of hands are weak draws (sims, tests/last_draw_spots_diag.js), too few to give pat river
+    // bets a balanced share of snows. At the 2nd draw there are many more. Heads-up, against a player still drawing who
+    // hasn't stood pat in front of me, a weak hand (a two-card or worse draw no better than a smooth eight, or a one-card
+    // draw to a nine or worse, never a one-card eight or better) stands pat as a snow SNOW2_P of the time, more with
+    // pairs or trips of the low cards he needs (MMG, SS2: blockers make the snow credible). It bets like a pat hand and
+    // keeps the snow through the last draw.
+    if (k === 1 && opps.length === 1 && !mem.snow && !opps[0].allIn && !isCallingStation(game, opps[0]) &&
+        opps[0].draws[0] >= 1 && !(opps[0].draws.length > 1 && opps[0].draws[1] === 0) && snow2Cand(hand)) {
+      const bl = blockersSeen(p, hand);
+      const pr = Math.min(1, snow2Rate(game, p) * Math.min(1.6, 1 + 0.15 * Math.max(0, bl - 2)));
+      if (mem.snow2 === undefined) mem.snow2 = R() < pr;
+      if (mem.snow2) {
+        mem.snow = true; mem.snowSince = 2;
+        return { discard: [], reason: 'Snow: stand pat with ' + hstr(hand) + ' at the 2nd draw. Heads-up against a player still drawing, the weak hands in my range snow here some of the time (the AI mixes, about ' + Math.round(100 * pr) + '% with this hand): by the last draw too few weak hands are left to give my pat river bets a balanced share of snows, and a good draw (a one-card eight or better) keeps drawing instead. ' + (bl >= 3 ? 'I hold ' + blockTxt(p, hand) + ', cards he needs, which makes the snow more credible. ' : '') + 'It bets like a pat hand from here.', tag: 'snow' };
       }
     }
     // snow set-up from trips: draw one first, then stand pat (SS2: more believable than patting off the bat)
@@ -9650,7 +9728,7 @@ window.TD = window.TD || {};
   const money = (n) => (n < 0 ? '-$' : '$') + Math.abs(Math.round(n)).toLocaleString();
   const SUIT_KEYS = ['s', 'h', 'd', 'c'];
   // version shown at the bottom of Settings: raise it with every published update (live page and GitHub copy)
-  TD.VERSION = 170;
+  TD.VERSION = 172;
   // storage may be unavailable (sandboxed pages, private browsing, local files): never let it break the game
   const store = {
     get(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } },
