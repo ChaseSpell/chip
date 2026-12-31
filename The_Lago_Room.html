@@ -3881,7 +3881,7 @@ window.TD = window.TD || {};
   let EQ_CACHE = null; // shared equity results while the coach samples a decision many times
   function mcEquity(game, p, opt) {
     if (opt.keeps) return mcEquityRaw(game, p, opt); // paired comparison: not cached
-    const ckey = EQ_CACHE ? opt.mode + '|' + (opt.keep ? opt.keep.slice().sort((a, b) => a - b).join(',') : '') + '|' + (opt.patForever ? 1 : 0) + (opt.hypoCall ? '|call' : '') + (opt.aheadBet ? '|ahead' : '') : null;
+    const ckey = EQ_CACHE ? opt.mode + '|' + (opt.keep ? opt.keep.slice().sort((a, b) => a - b).join(',') : '') + '|' + (opt.patForever ? 1 : 0) + (opt.hypoCall ? '|call' : '') + (opt.aheadBet ? '|ahead' : '') + (opt.hypoBet ? '|hb' : '') : null;
     if (ckey && ckey in EQ_CACHE) return EQ_CACHE[ckey];
     const v = mcEquityRaw(game, p, opt);
     if (ckey) EQ_CACHE[ckey] = v;
@@ -3893,6 +3893,8 @@ window.TD = window.TD || {};
     const models = opps.map((o) => buildModel(game, o));
     if (opt.hypoCall) for (const m of models) m.hypoCall = true;
     if (opt.aheadBet) for (const m of models) { m.aheadSt = game.street; m.aheadN = p.draws[game.street - 1]; }
+    // (Dec 31) opt.hypoBet: at my check, his range as if he bets when checked to (for a check-raise decided at the check)
+    if (opt.aheadBet && opt.hypoBet) for (const m of models) { const sk = m.streets[game.street]; if (!sk || !sk.aggr) m.streets[game.street] = { aggr: 1, raises: 0, calls: 0, checks: 0 }; }
     const known = new Set(p.hand.concat(p.discards));
     const avail = [];
     for (let c = 0; c < 52; c++) if (!known.has(c)) avail.push(c);
@@ -5869,6 +5871,9 @@ window.TD = window.TD || {};
         const disguise = opp && c.improved && nextDraw === 1 && c.premiumDraw && !isCallingStation(c.game, opp);
         c.p.bot.leadPlan = { st: c.st, disguise };
         if (disguise) return act('check', 'Caught a premium one-card draw (' + hstr(c.keepNow) + ') after drawing ' + myLast + ' to his ' + c.oppLast + ': check and just call his bet. MMG: he drew fewer cards, so he has the betting lead — check everything to him. ToP (Sklansky): flat-calling makes the draw look rough, so he pays more when it gets there (the 2-7 big-blind example in the notes).', 'trap');
+        // Dec 31 (his hand #88): when he drew too (his bet is automatic), the card-ahead check-raise mix is decided here
+        const pl = c.made && nextDraw === 0 && opp && myLast >= 2 && c.oppLast >= 1 && c.dRem >= 1 && !opp.allIn ? planAheadCR(c) : null;
+        if (pl) return act('check', 'A player behind me drew fewer cards, so he has the betting lead: check ' + mk(c.hn.short) + ', planning to ' + (pl.raise ? 'check-raise' : 'call') + '. MMG: check the whole range to the player in position who drew fewer — virtual position, and nothing given away. He drew too, so he bets every hand when checked to; my pat hand is about ' + Math.round(pl.E * 100) + '% against that range' + aheadPlanTxt(pl), pl.raise ? 'check-raise' : '');
         return act('check', 'A player behind me drew fewer cards, so he has the betting lead: check' + (c.made && nextDraw === 0 ? ', planning to check-raise ' + mk(c.hn.short) : '') + '. MMG: check the whole range to the player in position who drew fewer — virtual position, and nothing given away.', c.made && nextDraw === 0 ? 'check-raise' : '');
       }
       // SS2: a card ahead of everyone — it's safe to bet (except the 2-vs-two-3s case)
@@ -5953,18 +5958,36 @@ window.TD = window.TD || {};
     if (c.iBet || !(c.myLast >= 2) || !(c.oppLast >= 1) || c.opp.allIn || c.p.bot.snow) return null;
     // the freeze range keeps its own half-and-half mix in position before the last draw (freezeRule)
     if (c.ip && c.st === 2 && ['freeze', 'rough'].includes(freezeClass(c))) return null;
-    const E2 = mcEquity(c.game, c.p, { mode: 'bet', aheadBet: true });
-    const f = clamp((E2 - AHEAD_LO) / (AHEAD_HI - AHEAD_LO), 0, 1);
-    if (f <= 0 && !opt.always) return null;
     const cr = !c.ip && c.game.actions.some((a) => a.street === c.st && a.seat === c.p.seat && a.type === 'check');
+    // Dec 31 (his 2-7 hand #88): a check-raise decided at my check is kept. The equity and the mix are the ones worked
+    // out then, so the reason here matches the one at the check; the coach (the user's seat) still shows the mix.
+    const pl = cr && c.p.bot.aheadPlan && c.p.bot.aheadPlan.st === c.st ? c.p.bot.aheadPlan : null;
+    const E2 = pl ? pl.E : mcEquity(c.game, c.p, { mode: 'bet', aheadBet: true });
+    const f = pl ? pl.f : clamp((E2 - AHEAD_LO) / (AHEAD_HI - AHEAD_LO), 0, 1);
+    if (f <= 0 && !opt.always && !pl) return null;
     const shareTxt = 'Pat ' + mk(c.hn.short) + ' facing his bet after he drew ' + c.oppLast + ' and I drew ' + c.myLast + '. He bets every hand that needs fewer than ' + c.myLast + ' cards (he is a card ahead of my draw), so his range is mostly ' + (c.myLast >= 3 ? 'one- and two-card draws' : 'one-card draws') + ', and my pat hand is a card ahead of them: about ' + Math.round(E2 * 100) + '% against his betting range.';
     const rough = c.hn.top >= 9 ? ' Breaking it to draw would be too rough here.' : '';
-    const mixTxt = ' Close to the line, so this hand mixes: ' + (cr ? 'check-raise ' : 'raise ') + Math.round(f * 100) + '%, call otherwise.';
-    if (f > 0 && R() < f) {
-      return act('raise', (cr ? 'Check-raise' : 'Raise') + ', planning to stand pat. ' + shareTxt + ' Being a card ahead, bet or raise: the ' + (cr ? 'check-raise' : 'raise') + ' makes the pot bigger when I win.' + rough + (f < 1 ? mixTxt : ''), cr ? 'check-raise' : 'card-ahead');
+    const mixTxt = ' Close to the line, so this hand mixes: ' + (cr ? 'check-raise ' : 'raise ') + Math.round(f * 100) + '%, call otherwise' + (pl ? ', decided at my check.' : '.');
+    const doRaise = pl && !c.p.isHuman ? pl.raise : f > 0 && R() < f;
+    if (doRaise) {
+      return act('raise', (cr ? 'Check-raise' : 'Raise') + (pl ? ' as planned' : '') + ', planning to stand pat. ' + shareTxt + ' Being a card ahead, bet or raise: the ' + (cr ? 'check-raise' : 'raise') + ' makes the pot bigger when I win.' + rough + (f < 1 ? mixTxt : ''), cr ? 'check-raise' : 'card-ahead');
     }
-    if (f <= 0) return act('call', 'Call. ' + shareTxt.replace(', and my pat hand is a card ahead of them', '') + ' A ' + (cr ? 'check-raise' : 'raise') + ' needs about ' + Math.round(AHEAD_LO * 100) + '% or more against that range (mixed up to ' + Math.round(AHEAD_HI * 100) + '%), so this hand just calls.', 'card-ahead');
-    return act('call', 'Call and stand pat. ' + shareTxt + mixTxt, 'card-ahead');
+    if (f <= 0) return act('call', 'Call' + (pl ? ', as planned' : '') + '. ' + shareTxt.replace(', and my pat hand is a card ahead of them', '') + ' A ' + (cr ? 'check-raise' : 'raise') + ' needs about ' + Math.round(AHEAD_LO * 100) + '% or more against that range (mixed up to ' + Math.round(AHEAD_HI * 100) + '%), so this hand just calls.', 'card-ahead');
+    return act('call', 'Call and stand pat' + (pl ? ', as planned' : '') + '. ' + shareTxt + mixTxt, 'card-ahead');
+  }
+  // the card-ahead check-raise (cardAheadRaise) decided at the check: my equity against his automatic betting range
+  function planAheadCR(c) {
+    // his range as if he bets (he bets every hand a card ahead of my draw), the same range the bet node used before
+    const E = mcEquity(c.game, c.p, { mode: 'bet', aheadBet: true, hypoBet: true });
+    const f = clamp((E - AHEAD_LO) / (AHEAD_HI - AHEAD_LO), 0, 1);
+    const pl = { st: c.st, E, f, raise: f > 0 && R() < f };
+    c.p.bot.aheadPlan = pl;
+    return pl;
+  }
+  function aheadPlanTxt(pl) {
+    if (pl.f >= 1) return ', enough to check-raise every time.';
+    if (pl.f <= 0) return ', short of the check-raise line, so I plan to call.';
+    return ', close to the line, so the check-raise mixes (about ' + Math.round(pl.f * 100) + '% of the time)' + (pl.raise ? ', and this time I check-raise.' : '; this time I just call.');
   }
   const AHEAD_LO = 0.40, AHEAD_HI = 0.47;
   function turnRules(c) {
@@ -6006,9 +6029,11 @@ window.TD = window.TD || {};
     // raise at 47% or more, mixed down to 40%, call below). Check-calling a rough eight here gives up the raise he pays.
     if (opp && !ip && toCall === 0 && c.made && nextDraw === 0 && myLast >= 2 && c.oppLast >= 1 && c.dRem >= 1) {
       p.bot.behindCR = c.st;
-      const f = clamp((c.E - AHEAD_LO) / (AHEAD_HI - AHEAD_LO), 0, 1);
-      return act('check', 'Made ' + mk(hn.short) + ' after being a card behind (I drew ' + myLast + ', he drew ' + c.oppLast + '): check, planning to check-raise. He is a card ahead of my draw, so he bets every hand when checked to; my pat hand is about ' + Math.round(c.E * 100) + '% against that range' + (f >= 1 ? ', enough to check-raise every time.' : f > 0 ? ', close to the line, so the check-raise mixes (about ' + Math.round(f * 100) + '%).' : ', short of the check-raise line, so I plan to call.'), f > 0 ? 'check-raise' : '');
+      // Dec 31 (his 2-7 hand #88): the check-raise mix is decided once, here at the check, and kept when he bets
+      const pl = planAheadCR(c);
+      return act('check', 'Made ' + mk(hn.short) + ' after being a card behind (I drew ' + myLast + ', he drew ' + c.oppLast + '): check, planning to ' + (pl.raise ? 'check-raise' : 'call') + '. He is a card ahead of my draw, so he bets every hand when checked to; my pat hand is about ' + Math.round(pl.E * 100) + '% against that range' + aheadPlanTxt(pl), pl.raise ? 'check-raise' : '');
     }
+
     // Nov 27 (his 2-7 hand, all lowball games; A-5 one rank lower): out of position, I drew and made a hand, and he stood
     // pat on this draw. He isn't drawing, so the SS2 card-behind check-raise (made to stop a free draw and to make him
     // break) doesn't apply: his bet comes from pat hands. Check; check-raise only about 8-6-5-3-2 or better, and with
@@ -8808,7 +8833,11 @@ window.TD = window.TD || {};
     if (!r && patPatQK(c)) r = patPatDefend(c);
     if (!r && (mem.vsPat === st || patBehind || patVsPat) && c.toCall > 0 && c.lvl === 1 && c.made && !c.drawing && !mem.snow && !(mem.crPlan === st)) {
       const m = vsPatMix(c);
-      if (m.tier !== 'weak' && c.canRaise && R() < m.cr) r = act('raise', 'Check-raise with the ' + hn0(c) + ', planning to stand pat. ' + m.txt, m.tier === 'mid' ? 'balance' : 'check-raise');
+      // Dec 31 (his hand #88): a bot keeps the check-raise decision made at its check (vsPatPlan); the coach on the
+      // user's seat, or a check found only from the hand, still shows the mix
+      const vp = !p.isHuman && mem.vsPatPlan && mem.vsPatPlan.st === st ? mem.vsPatPlan : null;
+      const crGo = m.tier !== 'weak' && c.canRaise && (vp ? vp.raise : R() < m.cr);
+      if (crGo) r = act('raise', 'Check-raise' + (vp ? ' as planned' : '') + ' with the ' + hn0(c) + ', planning to stand pat. ' + m.txt, m.tier === 'mid' ? 'balance' : 'check-raise');
       else if (m.tier === 'weak') {
         // a rough queen or king that can't break: it is often beaten, and finding out costs this bet and the bets still to
         // come (reverse implied odds), so it needs about one more bet's worth of equity per draw left
@@ -8816,7 +8845,7 @@ window.TD = window.TD || {};
         r = c.E >= need ? act('call', 'Call with the ' + hn0(c) + ', planning to stand pat — about ' + Math.round(c.E * 100) + '% against the betting range, enough for this bet and the ones still to come (' + priceTxt(c) + ').')
           : act('fold', 'Fold the ' + hn0(c) + ' — too likely beaten by the pat hand (about ' + Math.round(c.E * 100) + '% against the betting range), and finding out costs this bet plus the bets still to come: with ' + dRem + ' draw' + (dRem > 1 ? 's' : '') + ' left I need about ' + Math.round(need * 100) + '%, and the cards under it are too rough to break to.');
       }
-      else r = act('call', 'Call with the ' + hn0(c) + ', planning to stand pat. ' + m.txt, m.tier === 'mid' ? 'standard' : 'balance');
+      else r = act('call', 'Call' + (vp ? ' as planned' : '') + ' with the ' + hn0(c) + ', planning to stand pat. ' + m.txt, m.tier === 'mid' ? 'standard' : 'balance');
     }
     // Dec 18 (his words): the big blind's late-open 3-bet line bets every street while we both draw one
     const l3 = N === 1 ? late3Line(game, p) : null;
@@ -9009,6 +9038,15 @@ window.TD = window.TD || {};
     return { tier: 'strong', cr, txt: 'A ' + w + ' badugi or better usually check-raises and stands pat, to build the pot against the worse pat hands that pay it off; about ' + Math.round((1 - cr) * 100) +
       '% of the time it just check-calls, so my check-call range isn\'t only middling badugis.' };
   }
+  // the vsPatMix check-raise decided at the check (kept when he bets)
+  function planVsPatCR(c, m) {
+    const raise = m.tier !== 'weak' && c.canRaise !== false && R() < m.cr;
+    c.p.bot.vsPatPlan = { st: c.st, raise };
+    return raise;
+  }
+  function vsPatPlanTxt(m, raise) {
+    return m.tier === 'weak' ? '' : ' Decided now, at the check: this time I ' + (raise ? 'check-raise.' : 'just call.');
+  }
   const AHEAD_LO = 0.40, AHEAD_HI = 0.47;
   function drawStreet(c, fair) {
     const { game, p } = c;
@@ -9034,8 +9072,9 @@ window.TD = window.TD || {};
           const why = Nm + ' stood pat behind me after I drew, so ' + nm + (leadBehind.isHuman ? ' bet' : ' bets') + ' when checked to (being a card ahead), and I check. ';
           if (c.drawing) return act('check', 'Check, ' + c.txt + '. ' + why + 'A ' + TD.RANK_WORD[c.hn.top].toLowerCase() + ' badugi is likely beaten by a pat hand, and ' + hstr(c.keepNow) + ' underneath is a draw with robust equity: check, call, and break it to draw for a better badugi.', 'standard');
           if (m.tier === 'weak') return act('check', 'Check the ' + hn0(c) + ', planning to stand pat. ' + why + 'A ' + TD.RANK_WORD[c.hn.top].toLowerCase() + ' badugi is too weak to raise into a pat hand, and the cards under it are too rough to break to: check, then call or fold by the price, counting the bets still to come.', 'standard');
-          if (m.tier === 'mid') return act('check', 'Check the ' + hn0(c) + ', planning to call and stand pat. ' + why + m.txt, 'standard');
-          return act('check', 'Check the ' + hn0(c) + ', planning to check-raise and stand pat. ' + why + m.txt, 'check-raise');
+          // Dec 31 (his 2-7 hand #88, all three games): the check-raise mix is decided here at the check and kept when he bets
+          const crNow = planVsPatCR(c, m);
+          return act('check', 'Check the ' + hn0(c) + ', planning to ' + (crNow ? 'check-raise' : 'call') + ' and stand pat. ' + why + m.txt + vsPatPlanTxt(m, crNow), crNow ? 'check-raise' : 'standard');
         }
         if (c.made && !c.drawing) { p.bot.crPlan = c.st; return act('check', 'Check the ' + hn0(c) + ' to check-raise. Mastering Mixed Games: ' + lead + ' the drawing lead and is still drawing, so bets when checked to without a badugi yet; having made a badugi, check-raise and stand pat.', 'check-raise'); }
         return act('check', 'Check, ' + c.txt + '. Mastering Mixed Games: ' + lead + ' the drawing lead — always check to the player with the drawing lead, and with a one-card draw out of position just call (a check-raise shows my hand the moment I draw one).');
@@ -9068,8 +9107,8 @@ window.TD = window.TD || {};
         const m = vsPatMix(c), w = TD.RANK_WORD[c.hn.top].toLowerCase();
         const why = 'We both stood pat, and ' + (c.opp.isHuman ? 'you were' : c.opp.name + ' was') + ' the last to bet or raise, so ' + (c.opp.isHuman ? 'you bet' : 'that player bets') + ' when checked to. A player who stands pat there holds a badugi or a snow, not a draw, so not every badugi is worth the same: what matters is how mine does against the pat badugis. ';
         if (m.tier === 'weak') { p.bot.vsPat = c.st; return act('check', 'Check the ' + hn0(c) + ', planning to stand pat. ' + why + 'A ' + w + ' badugi is behind nearly every pat badugi and beats only snows: a check-raise would build a pot I mostly lose and denies no equity (a pat hand has none to deny). Check, then call or fold by the price, counting the bets still to come.', 'standard'); }
-        if (m.tier === 'mid') { p.bot.vsPat = c.st; return act('check', 'Check the ' + hn0(c) + ', planning to call and stand pat. ' + why + m.txt, 'standard'); }
-        if (c.canRaise && !isCallingStation(game, c.opp) && R() < 0.7) { p.bot.vsPat = c.st; return act('check', 'Check the ' + hn0(c) + ', planning to check-raise and stand pat. ' + why + m.txt + ' This check is a mix, about 70% of the time; the rest of the time I lead out.', 'check-raise'); }
+        if (m.tier === 'mid') { p.bot.vsPat = c.st; const crNow = planVsPatCR(c, m); return act('check', 'Check the ' + hn0(c) + ', planning to ' + (crNow ? 'check-raise' : 'call') + ' and stand pat. ' + why + m.txt + vsPatPlanTxt(m, crNow), crNow ? 'check-raise' : 'standard'); }
+        if (c.canRaise && !isCallingStation(game, c.opp) && R() < 0.7) { p.bot.vsPat = c.st; const crNow = planVsPatCR(c, m); return act('check', 'Check the ' + hn0(c) + ', planning to ' + (crNow ? 'check-raise' : 'call') + ' and stand pat. ' + why + m.txt + vsPatPlanTxt(m, crNow) + ' This check is a mix, about 70% of the time; the rest of the time I lead out.', crNow ? 'check-raise' : 'standard'); }
       }
       if (c.made && !c.drawing && !c.ip && aggOpp && myLast > 0 && c.canRaise && !isCallingStation(game, c.opp) && R() < 0.7) {
         p.bot.crPlan = c.st;
@@ -9728,7 +9767,7 @@ window.TD = window.TD || {};
   const money = (n) => (n < 0 ? '-$' : '$') + Math.abs(Math.round(n)).toLocaleString();
   const SUIT_KEYS = ['s', 'h', 'd', 'c'];
   // version shown at the bottom of Settings: raise it with every published update (live page and GitHub copy)
-  TD.VERSION = 172;
+  TD.VERSION = 173;
   // storage may be unavailable (sandboxed pages, private browsing, local files): never let it break the game
   const store = {
     get(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } },
