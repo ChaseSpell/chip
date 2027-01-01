@@ -5647,8 +5647,25 @@ window.TD = window.TD || {};
     c.p.bot.sureCloser = c.st;
     const head = capTxt(whoTxt(sc.closer)) + (sc.closer.isHuman ? ' close' : ' closes') + ' the action and drew ' + sc.k + ', the same as me, a card ahead of ' + moreTxt(sc.more, c.st) +
       ': checked to, the closer bets every time rather than give the bigger draw a free draw. ';
-    if (!c.drawing) return act('check', 'Check ' + mk(c.hn.short) + ', planning to stand pat. ' + head + 'So I check my whole range here, made hands too: a lead only lets the bigger draw call one bet, while checking lets the automatic bet in, and a check-raise then makes the bigger draw call two bets cold.', 'standard');
-    return act('check', 'Check, drawing ' + c.nextDraw + ' to ' + hstr(c.keepNow) + '. ' + head + 'So my check gives no free draw, and I check my whole range here rather than build the pot out of position with a draw that is only even with the closer.', 'standard');
+    // Dec 31 (his words "Fix both", after hand #88): what I do when the closer bets is decided here, at the check
+    const pl = planCloser(c);
+    if (!c.drawing) return act('check', 'Check ' + mk(c.hn.short) + ', planning to ' + (pl.raise ? 'check-raise and ' : '') + 'stand pat. ' + head + 'So I check my whole range here, made hands too: a lead only lets the bigger draw call one bet, while checking lets the automatic bet in, and a check-raise then makes the bigger draw call two bets cold.', pl.raise ? 'check-raise' : 'standard');
+    return act('check', 'Check, drawing ' + c.nextDraw + ' to ' + hstr(c.keepNow) + '. ' + head + 'So my check gives no free draw, and I check my whole range here rather than build the pot out of position with a draw that is only even with the closer.' + pl.txt, pl.raise ? 'check-raise' : 'standard');
+  }
+  // the answer to the closer's automatic bet, decided at my check (closerAnswer follows it)
+  function planCloser(c) {
+    let raise = false, txt = '';
+    if (!c.drawing) raise = c.made && c.hn.top <= (A5 ? 9 : 8);
+    else if (c.nextDraw === 2 && c.dRem === 1) txt = ' If the closer bets, I fold: a two-card draw with one draw left makes a good hand too rarely.';
+    else if (c.nextDraw === 1 && c.dRem === 1 && !closerDecent(c.keepNow)) txt = ' If the closer bets, I fold: with one draw left and the pot multiway, this draw is too rough to call (reverse implied odds).';
+    else if (c.nextDraw <= 2) {
+      const one = c.nextDraw === 1, rate = one ? CLOSER_CR1 : CLOSER_CR;
+      raise = rate > 0 && R() < rate;
+      c.p.bot.closerPlan = { st: c.st, raise };
+      txt = one ? ' If the closer bets, I ' + (raise ? 'check-raise' : 'call') + ': a check-raise here represents a pat hand, so it comes mostly from made hands, and a one-card draw mixes one in only rarely (about ' + Math.round(rate * 100) + '% of the time)' + (raise ? '; this time it does.' : '; usually it check-calls, as this time.')
+        : ' If the closer bets, I don\'t check-raise: a check-raise represents a pat hand, so a two-card draw never check-raises; it calls or folds by the price.';
+    }
+    return { raise, txt };
   }
   function closerBet(c) {
     if (c.toCall > 0 || c.dRem < 1 || c.N < 2 || !c.ip || c.cardAhead || c.p.bot.snow || c.allInOpp || c.myLast == null || c.myLast > 2 || c.nextDraw > 2) return null;
@@ -5665,7 +5682,9 @@ window.TD = window.TD || {};
   // draws to an eight). Nov 30, his words "Fix these three changes": a one-card draw never folds to that bet and
   // check-raises most of the time (75%; the rest call, so the check-call range isn't only made hands); two-card draws
   // (two draws left) keep the old quarter and the price rules.
-  const CLOSER_CR = 0.25, CLOSER_CR1 = 0.75;
+  // Jan 1 (his words): "Two card draws should never check-raise." and "One card draws should rarely check-raise"
+  // (was 25% and 75%; 12% is my pick for "rarely")
+  const CLOSER_CR = 0, CLOSER_CR1 = 0.12;
   // Dec 1, his standard for a one-card draw facing the closer's bet with one draw left, multiway (reverse implied
   // odds): no eight draw in A-5, even 8-3-2-A; most seven draws, 7-6-2-A yes, 7-6-4-3 no. In levels (A-5 ace = 2,
   // seven = 8), so 2-7 gets the same shapes one rank up: seven draws, 8-6s, and 8-7s with a deuce or trey
@@ -5719,11 +5738,13 @@ window.TD = window.TD || {};
     if (c.nextDraw === 1 && c.dRem === 1 && !closerDecent(c.keepNow))
       return Object.assign(act('fold', 'Fold, drawing 1 to ' + hstr(c.keepNow) + ' (' + priceTxt(c) + '). With one draw left and the pot multiway, this draw is too rough to call even an automatic bet: when it gets there it is often second best (reverse implied odds).', 'standard'), { noMdf: true });
     const one = c.nextDraw === 1, rate = one ? CLOSER_CR1 : CLOSER_CR;
-    if (c.canRaise && R() < rate) {
-      if (one) return act('raise', 'Check-raise, drawing 1 to ' + hstr(c.keepNow) + '. I checked to the closer, who bets every hand here, so the bet says little about its hand. With a one-card draw I check-raise most of the time (about ' + Math.round(CLOSER_CR1 * 100) + '%, otherwise I call): it builds the pot while the closer\'s range is wide' + cold + '.', 'check-raise');
-      return act('raise', 'Check-raise, drawing ' + c.nextDraw + ' to ' + hstr(c.keepNow) + '. I checked to the closer, who bets every hand here, so the bet says little about its hand; a check-raise now and then (about ' + Math.round(CLOSER_CR * 100) + '% of the time, otherwise I just call) keeps that automatic bet honest' + cold + '.', 'check-raise');
+    // (Dec 31) a bot follows the plan made at its check; the coach on the user's seat still shows the mix
+    const cp = !c.p.isHuman && c.p.bot.closerPlan && c.p.bot.closerPlan.st === c.st ? c.p.bot.closerPlan : null;
+    if (c.canRaise && rate > 0 && (cp ? cp.raise : R() < rate)) {
+      if (one) return act('raise', 'Check-raise' + (cp ? ' as planned' : '') + ', drawing 1 to ' + hstr(c.keepNow) + '. I checked to the closer, who bets every hand here, so the bet says little about its hand. A check-raise here represents a pat hand, so it comes mostly from made hands; a one-card draw mixes one in only rarely (about ' + Math.round(CLOSER_CR1 * 100) + '%, otherwise I call), so the check-raising range isn\'t pure value' + cold + '.', 'check-raise');
+      return act('raise', 'Check-raise' + (cp ? ' as planned' : '') + ', drawing ' + c.nextDraw + ' to ' + hstr(c.keepNow) + '. I checked to the closer, who bets every hand here, so the bet says little about its hand; a check-raise now and then (about ' + Math.round(CLOSER_CR * 100) + '% of the time, otherwise I just call) keeps that automatic bet honest' + cold + '.', 'check-raise');
     }
-    if (one) return act('call', 'Call, drawing 1 to ' + hstr(c.keepNow) + ' (' + priceTxt(c) + '). I checked to the closer, who bets every hand here, so its bet says little about its hand, and a one-card draw always continues at this price. About ' + Math.round(CLOSER_CR1 * 100) + '% of the time I check-raise here; this time I call.', 'standard');
+    if (one) return act('call', 'Call' + (cp ? ' as planned' : '') + ', drawing 1 to ' + hstr(c.keepNow) + ' (' + priceTxt(c) + '). I checked to the closer, who bets every hand here, so its bet says little about its hand, and a one-card draw always continues at this price. A check-raise here represents a pat hand, so a one-card draw only rarely makes one (about ' + Math.round(CLOSER_CR1 * 100) + '% of the time); this time I call.', 'standard');
     return null;
   }
   // Nov 30 (his words "Fix these three changes"): as the closer, I bet automatically when checked to; check-raised by a
@@ -8821,7 +8842,7 @@ window.TD = window.TD || {};
       else r = act(st === 3 && c.E < c.potOdds * 0.5 && R() < 0.5 ? 'fold' : 'call', 'Snow: ' + (st === 3 ? 'pay off or give up on the end' : 'call along, still representing a pat hand') + '.', 'snow');
     }
     // planned check-raise
-    if (!r && mem.crPlan === st && c.toCall > 0 && c.canRaise && c.lvl === 1) r = act('raise', 'Check-raise as planned with ' + c.txt + '.', 'check-raise');
+    if (!r && mem.crPlan === st && c.toCall > 0 && c.canRaise && c.lvl === 1) r = mem.crBluff === st ? act('raise', 'Check-raise bluff as planned with the ' + c.txt + ': my river check-raises against a player who drew are very strong badugis plus a few bluffs from my roughest badugis.', 'bluff') : act('raise', 'Check-raise as planned with ' + c.txt + '.', 'check-raise');
     // facing the pat player's bet after I checked a made badugi to it (vsPatMix): check-raise or check-call, mixed
     // (found from the hand itself, not only from memory, so Review gives the same answer when the user checked)
     const patBehind = dRem > 0 && c.iChecked && p.draws[st - 1] >= 1 && opps.some((o) => o.draws[st - 1] === 0 && game.actOrder(o.seat) > game.actOrder(p.seat));
@@ -8852,7 +8873,7 @@ window.TD = window.TD || {};
     if (!r && l3 && dRem > 0 && !mem.snow && !made && c.toCall === 0 && oneVsDrawer(p, opps[0], st)) r = act('bet', 'Bet, ' + c.txt + '. I 3-bet from the big blind against a ' + game.posName(opps[0].seat) + ' open and ' + drewText(p, opps[0], st) + ', so I keep betting every street, as I would with my best one-card draws: this line holds strong draws, hands that reduce to smooth three-card hands or badugis, and the misses that bluff the river.', 'value');
     if (!r && l3 && st === 3) r = late3River(c);
     if (!r && dRem > 0 && !mem.snow && !mem.snowAborted) r = snowStart(c);
-    if (!r && st === 3) r = river(c, fair);
+    if (!r && st === 3) r = riverCheckPlan(c, river(c, fair));
     if (!r) r = drawStreet(c, fair);
     r = mdfFloor(c, r);
     r = mdfRiver(c, r);
@@ -9046,6 +9067,21 @@ window.TD = window.TD || {};
   }
   function vsPatPlanTxt(m, raise) {
     return m.tier === 'weak' ? '' : ' Decided now, at the check: this time I ' + (raise ? 'check-raise.' : 'just call.');
+  }
+  // Dec 31 (his words "Fix both", after his 2-7 hand #88): a bot's river check out of position with a badugi decides here
+  // what it does when bet into. The rough queen/king check-raise bluff (vs a player who drew, after I stood pat) is rolled
+  // now, not at his bet; every other such check plans to call or fold, so no "well ahead of the betting range" raise later.
+  const CR_BLUFF_QK = 0.12;
+  function riverCheckPlan(c, r) {
+    const p = c.p;
+    if (!r || r.type !== 'check' || c.toCall !== 0 || c.N !== 1 || c.ip || !c.made || p.isHuman || p.bot.crPlan === 3) return r;
+    const t = c.hn.top;
+    if (t >= lv('Q') && p.draws[2] === 0 && c.opp.draws[2] > 0 && !isCallingStation(c.game, c.opp) && c.canRaise !== false && R() < CR_BLUFF_QK) {
+      p.bot.crPlan = 3; p.bot.crBluff = 3;
+      return act('check', 'Check the ' + c.txt + ', planning to check-raise as a bluff. Notes: my river check-raising range against a player who drew is polarized, very strong hands and a few bluffs; my roughest badugis are the bluffs (about ' + Math.round(CR_BLUFF_QK * 100) + '% of them check-raise), and a worse-than-expected badugi he bet may fold.', 'bluff');
+    }
+    p.bot.riverCall = 3;
+    return r;
   }
   const AHEAD_LO = 0.40, AHEAD_HI = 0.47;
   function drawStreet(c, fair) {
@@ -9579,7 +9615,8 @@ window.TD = window.TD || {};
       if (tier === 6 && c.lvl <= 2) return act('raise', 'Raise with the ' + c.txt + '. Greenstein: six badugis are invariably good — reraise even on the river.', 'value');
       if (tier === 7 && (c.lvl <= 1 || (loose && c.lvl <= 2))) return act('raise', 'Raise with the ' + c.txt + (loose ? '. Greenstein: against loose players reraising a seven badugi is often profitable.' : '.'), 'value');
       const raiseThr = c.N === 1 ? 0.74 : 0.62;
-      if (c.lvl <= 1 && R() < sig((c.E - raiseThr) / 0.03)) return act('raise', 'Raise with the ' + c.txt + ' — well ahead of the betting range.', 'value');
+      // (Dec 31) a bot that checked planning to call (riverCall) doesn't turn it into a raise here
+      if (c.lvl <= 1 && !(p.bot.riverCall === 3 && !p.isHuman) && R() < sig((c.E - raiseThr) / 0.03)) return act('raise', 'Raise with the ' + c.txt + ' — well ahead of the betting range.', 'value');
     }
     // Chase (Nov 21): I checked a decent badugi out of position to catch bluffs from a player who drew: call one bet.
     // With this much in the pot he only needs to bluff now and then for the call to pay, and folding it would let
@@ -9596,7 +9633,8 @@ window.TD = window.TD || {};
       if (c.canRaise && !isCallingStation(game, c.opp) && R() < f) return act('raise', 'Check-raise bluff with ' + c.txt + '. Notes: my check-raises here are very strong badugis plus a few bluffs, sized by MDF (about 1 in ' + Math.round(potBets + 4) + '), taken from missed hands with no showdown value.', 'bluff');
     }
     // Chase (Nov 21): a few check-raise bluffs with my roughest badugis, so the check-raising range isn't only the nuts
-    if (c.N === 1 && !c.ip && c.iChecked && c.made && t >= lv('Q') && c.canRaise && c.lvl === 1 && p.draws[2] === 0 && c.opp.draws[2] > 0 && !isCallingStation(game, c.opp) && R() < 0.12) return act('raise', 'Check-raise bluff with the ' + c.txt + '. Notes: my river check-raising range against a player who drew is polarized, very strong hands and a few bluffs; my roughest badugis are the bluffs, and a worse-than-expected badugi he bet may fold.', 'bluff');
+    // (Dec 31) for a bot this bluff is decided at its check (riverCheckPlan); the coach on the user's seat still mixes here
+    if (c.N === 1 && !c.ip && c.iChecked && c.made && t >= lv('Q') && c.canRaise && c.lvl === 1 && p.draws[2] === 0 && c.opp.draws[2] > 0 && !isCallingStation(game, c.opp) && !(p.bot.riverCall === 3 && !p.isHuman) && R() < CR_BLUFF_QK) return act('raise', 'Check-raise bluff with the ' + c.txt + '. Notes: my river check-raising range against a player who drew is polarized, very strong hands and a few bluffs; my roughest badugis are the bluffs, and a worse-than-expected badugi he bet may fold.', 'bluff');
     // Nov 25: after standing pat since the 2nd draw and betting out of position, my river checks are jack badugis or
     // worse (and some tens), and they call one bet from a player who drew as bluff catchers
     if (c.N === 1 && !c.ip && c.iChecked && c.made && c.lvl === 1 && p.draws[2] === 0 && c.opp.draws[2] > 0) {
@@ -9767,7 +9805,7 @@ window.TD = window.TD || {};
   const money = (n) => (n < 0 ? '-$' : '$') + Math.abs(Math.round(n)).toLocaleString();
   const SUIT_KEYS = ['s', 'h', 'd', 'c'];
   // version shown at the bottom of Settings: raise it with every published update (live page and GitHub copy)
-  TD.VERSION = 173;
+  TD.VERSION = 175;
   // storage may be unavailable (sandboxed pages, private browsing, local files): never let it break the game
   const store = {
     get(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } },
